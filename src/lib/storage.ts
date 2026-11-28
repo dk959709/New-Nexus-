@@ -29,6 +29,7 @@ import type {
   WorkflowRunRecord,
   Skill,
   TutorSession,
+  InterviewSession,
   AutomationDraft,
 } from '@/types';
 import { DEFAULT_PARALLAX_VOICES } from '@/data/parallaxVoices';
@@ -2534,6 +2535,22 @@ export const storage = {
 
   saveTutorSessions(sessions: Record<string, TutorSession>): void {
     write('nexus-ai-tutor-sessions-v1', sessions);
+  },
+
+  getAssistantInterviewEnabled(): boolean {
+    return read<boolean>('nexus-ai-interview-toggle', false);
+  },
+
+  setAssistantInterviewEnabled(enabled: boolean): void {
+    write('nexus-ai-interview-toggle', enabled);
+  },
+
+  getInterviewSessions(): Record<string, InterviewSession> {
+    return read<Record<string, InterviewSession>>('nexus-ai-interview-sessions-v1', {});
+  },
+
+  saveInterviewSessions(sessions: Record<string, InterviewSession>): void {
+    write('nexus-ai-interview-sessions-v1', sessions);
   },
 
   getAssistantAutomationEnabled(): boolean {

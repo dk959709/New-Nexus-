@@ -1969,3 +1969,21 @@ export interface TutorSession {
   startedAt: number;
   updatedAt: number;
 }
+
+export type InterviewTrack = 'job' | 'discovery';
+
+export type InterviewType = 'mixed' | 'behavioral' | 'technical' | 'systemDesign' | 'caseStudy';
+
+export type InterviewPhase = 'interviewing' | 'summary';
+
+export interface InterviewSession {
+  sessionId: string;
+  track: InterviewTrack;
+  subject: string;
+  interviewType: InterviewType;
+  totalQuestions: number;
+  currentQuestion: number;
+  phase: InterviewPhase;
+  startedAt: number;
+  updatedAt: number;
+}

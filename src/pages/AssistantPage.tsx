@@ -6,6 +6,7 @@ import {
   Brain,
   BookOpen,
   GraduationCap,
+  Briefcase,
   Globe,
   Image as ImageIcon,
   Sparkles,
@@ -86,6 +87,7 @@ import {
   type CanvasArtifact,
 } from '@/components/assistant/LiveArtifactCanvas';
 import { TutorSessionCard } from '@/components/assistant/TutorSessionCard';
+import { InterviewSessionCard } from '@/components/assistant/InterviewSessionCard';
 import { AutomationStudioCard } from '@/components/assistant/automation/AutomationStudioCard';
 import {
   buildTutorDirective,
@@ -97,6 +99,17 @@ import {
   normalizeTutorSessions,
   type TutorQuickAction,
 } from '@/lib/tutor';
+import {
+  advanceInterviewSessionForTurn,
+  buildInterviewDirective,
+  buildInterviewKickoff,
+  buildInterviewQuickPrompt,
+  capInterviewSessions,
+  createInterviewSession,
+  inferInterviewSessionFromMessage,
+  normalizeInterviewSessions,
+  type InterviewQuickAction,
+} from '@/lib/interview';
 import {
   capAutomationDrafts,
   createAutomationDraft,
@@ -137,6 +150,9 @@ import type {
   TutorGoal,
   TutorLevel,
   TutorSession,
+  InterviewTrack,
+  InterviewType,
+  InterviewSession,
   AutomationDraft,
 } from '@/types';
 
@@ -168,7 +184,7 @@ type Message = {
   role: 'user' | 'assistant';
   content: string;
   reasoning?: string;
-  tool?: 'none' | 'search' | 'weather' | 'image' | 'multichat' | 'architect' | 'dataAnalyst' | 'agent' | 'coder' | 'wikimedia' | 'scholar' | 'tutor' | 'automation' | 'webfetcher' | 'swarmlive' | 'commander';
+  tool?: 'none' | 'search' | 'weather' | 'image' | 'multichat' | 'architect' | 'dataAnalyst' | 'agent' | 'coder' | 'wikimedia' | 'scholar' | 'tutor' | 'interview' | 'automation' | 'webfetcher' | 'swarmlive' | 'commander';
   sources?: AISource[];
   scholarPapers?: ScholarPaperItem[];
   weather?: unknown;
@@ -2052,6 +2068,7 @@ export function AssistantPage() {
       wikimedia: storage.getAssistantWikimediaEnabled(),
       scholar: storage.getAssistantScholarEnabled(),
       tutor: storage.getAssistantTutorEnabled(),
+      interview: storage.getAssistantInterviewEnabled(),
       automation: storage.getAssistantAutomationEnabled(),
       newAgent: storage.getAssistantNewAgentEnabled(),
       swarmLive: storage.getAssistantSwarmLiveEnabled(),
@@ -2069,6 +2086,7 @@ export function AssistantPage() {
       'wikimedia',
       'scholar',
       'tutor',
+      'interview',
       'automation',
       'newAgent',
       'swarmLive',
@@ -2087,6 +2105,7 @@ export function AssistantPage() {
           else if (key === 'wikimedia') storage.setAssistantWikimediaEnabled(false);
           else if (key === 'scholar') storage.setAssistantScholarEnabled(false);
           else if (key === 'tutor') storage.setAssistantTutorEnabled(false);
+          else if (key === 'interview') storage.setAssistantInterviewEnabled(false);
           else if (key === 'automation') storage.setAssistantAutomationEnabled(false);
           else if (key === 'newAgent') storage.setAssistantNewAgentEnabled(false);
           else if (key === 'swarmLive') storage.setAssistantSwarmLiveEnabled(false);
@@ -2108,6 +2127,7 @@ export function AssistantPage() {
   const [wikimediaEnabled, setWikimediaEnabled] = useState<boolean>(initialSpecialists.wikimedia);
   const [scholarEnabled, setScholarEnabled] = useState<boolean>(initialSpecialists.scholar);
   const [tutorEnabled, setTutorEnabled] = useState<boolean>(initialSpecialists.tutor);
+  const [interviewEnabled, setInterviewEnabled] = useState<boolean>(initialSpecialists.interview);
   const [automationEnabled, setAutomationEnabled] = useState<boolean>(initialSpecialists.automation);
   const [automationDrafts, setAutomationDrafts] = useState<Record<string, AutomationDraft>>(() =>
     normalizeAutomationDrafts(storage.getAutomationDrafts()),
@@ -2120,6 +2140,15 @@ export function AssistantPage() {
   const [tutorLevel, setTutorLevel] = useState<TutorLevel>('intermediate');
   const [tutorGoal, setTutorGoal] = useState<TutorGoal>('learn');
   const tutorSessionsRef = useRef<Record<string, TutorSession>>({});
+  const [interviewSessions, setInterviewSessions] = useState<Record<string, InterviewSession>>(() =>
+    normalizeInterviewSessions(storage.getInterviewSessions()),
+  );
+  const [interviewTrack, setInterviewTrack] = useState<InterviewTrack>('job');
+  const [interviewType, setInterviewType] = useState<InterviewType>('mixed');
+  const [interviewCount, setInterviewCount] = useState<number>(5);
+  const [interviewSubjectDraft, setInterviewSubjectDraft] = useState<string>('');
+  const interviewSessionsRef = useRef<Record<string, InterviewSession>>({});
+  const interviewSkipNextAdvanceRef = useRef<boolean>(false);
   const [newAgentEnabled, setNewAgentEnabled] = useState<boolean>(initialSpecialists.newAgent);
   const [swarmLiveEnabled, setSwarmLiveEnabled] = useState<boolean>(initialSpecialists.swarmLive);
   const [commanderEnabled, setCommanderEnabled] = useState<boolean>(initialSpecialists.commander);
@@ -2138,7 +2167,12 @@ export function AssistantPage() {
     tutorSessionsRef.current = tutorSessions;
   }, [tutorSessions]);
 
+  useEffect(() => {
+    interviewSessionsRef.current = interviewSessions;
+  }, [interviewSessions]);
+
   const activeTutorSession = tutorSessions[activeSessionId] ?? null;
+  const activeInterviewSession = interviewSessions[activeSessionId] ?? null;
   const activeAutomationDraft = automationDrafts[activeSessionId] ?? null;
   const automationDraftsRef = useRef<Record<string, AutomationDraft>>(automationDrafts);
   const activeSessionIdRef = useRef<string>(activeSessionId);
@@ -3264,7 +3298,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
 
   // Helper to ensure mutual exclusivity among the Specialist Modes
   const disableOtherSpecialistModes = (
-    except: 'architect' | 'dataAnalysis' | 'multiChat' | 'coder' | 'webFetcher' | 'wikimedia' | 'scholar' | 'tutor' | 'automation' | 'newAgent' | 'swarmLive' | 'commander' | 'voiceAi',
+    except: 'architect' | 'dataAnalysis' | 'multiChat' | 'coder' | 'webFetcher' | 'wikimedia' | 'scholar' | 'tutor' | 'interview' | 'automation' | 'newAgent' | 'swarmLive' | 'commander' | 'voiceAi',
   ) => {
     if (except !== 'multiChat') {
       setMultiChatEnabled(false);
@@ -3301,6 +3335,10 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
     if (except !== 'tutor') {
       setTutorEnabled(false);
       storage.setAssistantTutorEnabled(false);
+    }
+    if (except !== 'interview') {
+      setInterviewEnabled(false);
+      storage.setAssistantInterviewEnabled(false);
     }
     if (except !== 'automation') {
       setAutomationEnabled(false);
@@ -3643,6 +3681,30 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
       next
         ? 'Tutor Mode enabled: guided Socratic lessons active'
         : 'Tutor Mode disabled',
+    );
+  };
+
+  const toggleInterview = () => {
+    const next = !interviewEnabled;
+    if (next) {
+      disableOtherSpecialistModes('interview');
+      setWebSearchEnabled(false);
+      setDeepResearchEnabled(false);
+      setImageGenEnabled(false);
+      try {
+        localStorage.setItem(WEB_SEARCH_PREF_KEY, 'false');
+        localStorage.setItem(DEEP_RESEARCH_PREF_KEY, 'false');
+        localStorage.setItem(IMAGE_GEN_PREF_KEY, 'false');
+      } catch {
+        // Ignore
+      }
+    }
+    setInterviewEnabled(next);
+    storage.setAssistantInterviewEnabled(next);
+    triggerSettingsToast(
+      next
+        ? 'Interview Coach enabled: Job Mock & Discovery interviewer active'
+        : 'Interview Coach disabled',
     );
   };
 
@@ -4186,6 +4248,17 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
             ? 'text-lime-300 border-lime-500/40 bg-[#1c2410] hover:bg-[#283218]'
             : 'text-lime-300 border-lime-500/40 bg-lime-950/50 hover:bg-lime-900/60',
       }
+    : interviewEnabled
+    ? {
+        name: 'Interview Coach',
+        toggle: toggleInterview,
+        color:
+          theme === 'classic'
+            ? 'text-fuchsia-300 border-fuchsia-500/50 bg-fuchsia-950/60 hover:bg-fuchsia-900/70 shadow-[0_0_8px_rgba(217,70,239,0.25)]'
+            : theme === 'fulldark'
+            ? 'text-fuchsia-300 border-fuchsia-500/40 bg-[#281228] hover:bg-[#381938]'
+            : 'text-fuchsia-300 border-fuchsia-500/40 bg-fuchsia-950/50 hover:bg-fuchsia-900/60',
+      }
     : automationEnabled
     ? {
         name: 'Automation',
@@ -4354,7 +4427,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   };
 
   const handleImagePointerDown = () => {
-    if (deepResearchEnabled || tutorEnabled || automationEnabled) return;
+    if (deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled) return;
     longPressTriggeredRef.current = false;
     if (longPressTimerRef.current) {
       clearTimeout(longPressTimerRef.current);
@@ -4401,7 +4474,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   };
 
   const handleImageClick = (e: React.MouseEvent) => {
-    if (deepResearchEnabled || tutorEnabled || automationEnabled) return;
+    if (deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled) return;
 
     if (longPressTriggeredRef.current) {
       longPressTriggeredRef.current = false;
@@ -4428,7 +4501,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   };
 
   const toggleDeepResearch = () => {
-    if (tutorEnabled || automationEnabled) return;
+    if (tutorEnabled || interviewEnabled || automationEnabled) return;
     setDeepResearchEnabled((prev) => {
       const next = !prev;
       try {
@@ -4585,7 +4658,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   }, [messages, loading, scrollToBottom]);
 
   const handleWebSearchPointerDown = () => {
-    if (deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || automationEnabled) return;
+    if (deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled) return;
     webSearchLongPressTriggeredRef.current = false;
     if (webSearchLongPressTimerRef.current) {
       clearTimeout(webSearchLongPressTimerRef.current);
@@ -4635,7 +4708,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   };
 
   const handleWebSearchClick = (e: React.MouseEvent) => {
-    if (deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || automationEnabled) return;
+    if (deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled) return;
 
     if (webSearchLongPressTriggeredRef.current) {
       webSearchLongPressTriggeredRef.current = false;
@@ -7291,6 +7364,28 @@ I don't see that on the page.
         persistTutorSession(tutorSessionForTurn);
       }
 
+      let interviewSessionForTurn: InterviewSession | null = null;
+      if (interviewEnabled) {
+        const existingInterview = interviewSessionsRef.current[activeSessionId];
+        const skipAdvance = interviewSkipNextAdvanceRef.current;
+        interviewSkipNextAdvanceRef.current = false;
+
+        if (!existingInterview) {
+          interviewSessionForTurn = inferInterviewSessionFromMessage(
+            activeSessionId,
+            message,
+            interviewTrack,
+            interviewType,
+            interviewCount,
+          );
+        } else if (skipAdvance) {
+          interviewSessionForTurn = { ...existingInterview, updatedAt: Date.now() };
+        } else {
+          interviewSessionForTurn = advanceInterviewSessionForTurn(existingInterview, message, false);
+        }
+        persistInterviewSession(interviewSessionForTurn);
+      }
+
       const isCustomSearchActive = webApiMode === 'custom' && Boolean(customSearchKey.trim() && customSearchUrl.trim());
       const customKeyPayload = isCustomSearchActive ? customSearchKey.trim() : undefined;
       const customUrlPayload = isCustomSearchActive ? customSearchUrl.trim() : undefined;
@@ -7316,7 +7411,7 @@ I don't see that on the page.
         historyForRequest,
         smartMemory,
         sessionProvider,
-        tutorEnabled ? false : isWebSearchForced,
+        tutorEnabled || interviewEnabled ? false : isWebSearchForced,
         {
           language: currentLanguage,
           permanentMemories: currentPermanentMemories,
@@ -7328,6 +7423,7 @@ I don't see that on the page.
           skillsText: [
             buildActiveSkillsText(),
             tutorSessionForTurn ? buildTutorDirective(tutorSessionForTurn) : '',
+            interviewSessionForTurn ? buildInterviewDirective(interviewSessionForTurn) : '',
           ]
             .filter(Boolean)
             .join('\n\n'),
@@ -7336,6 +7432,7 @@ I don't see that on the page.
 
       const usedWebSearch =
         !tutorEnabled &&
+        !interviewEnabled &&
         !automationEnabled &&
         (isWebSearchForced ||
           response.tool === 'search' ||
@@ -7345,7 +7442,11 @@ I don't see that on the page.
         role: 'assistant',
         content: stripTierLabels(response.answer),
         reasoning: response.reasoning,
-        tool: tutorSessionForTurn ? 'tutor' : response.tool,
+        tool: tutorSessionForTurn
+          ? 'tutor'
+          : interviewSessionForTurn
+          ? 'interview'
+          : response.tool,
         sources: response.sources,
         weather: response.weather,
         searchedWeb: usedWebSearch,
@@ -7461,6 +7562,75 @@ I don't see that on the page.
     setTutorTopicDraft('');
     setTutorLevel(activeTutorSession?.level ?? 'intermediate');
     setTutorGoal(activeTutorSession?.goal ?? 'learn');
+    playTapSound();
+  };
+
+  const persistInterviewSession = (session: InterviewSession) => {
+    const next = capInterviewSessions({
+      ...interviewSessionsRef.current,
+      [session.sessionId]: session,
+    });
+    interviewSessionsRef.current = next;
+    storage.saveInterviewSessions(next);
+    setInterviewSessions(next);
+  };
+
+  const removeInterviewSession = (sessionId: string) => {
+    const next = { ...interviewSessionsRef.current };
+    delete next[sessionId];
+    interviewSessionsRef.current = next;
+    storage.saveInterviewSessions(next);
+    setInterviewSessions(next);
+  };
+
+  const startInterviewSession = () => {
+    const subject = interviewSubjectDraft.trim();
+    if (!subject || loading) return;
+    const session = createInterviewSession(
+      activeSessionId,
+      interviewTrack,
+      subject,
+      interviewType,
+      interviewCount,
+    );
+    persistInterviewSession(session);
+    setInterviewSubjectDraft('');
+    interviewSkipNextAdvanceRef.current = true;
+    playTapSound();
+    sendMessage(buildInterviewKickoff(session));
+  };
+
+  const handleInterviewQuickAction = (action: InterviewQuickAction) => {
+    if (!activeInterviewSession || loading) return;
+    if (action === 'scorecard' || action === 'execute') {
+      const updated: InterviewSession = {
+        ...activeInterviewSession,
+        phase: 'summary',
+        currentQuestion: activeInterviewSession.totalQuestions,
+        updatedAt: Date.now(),
+      };
+      persistInterviewSession(updated);
+      interviewSkipNextAdvanceRef.current = true;
+      playTapSound();
+      sendMessage(buildInterviewQuickPrompt(action, updated));
+      return;
+    }
+
+    if (action === 'followup' || action === 'hint' || action === 'constraint') {
+      interviewSkipNextAdvanceRef.current = true;
+    }
+    playTapSound();
+    sendMessage(buildInterviewQuickPrompt(action, activeInterviewSession));
+  };
+
+  const handleInterviewReset = () => {
+    if (activeInterviewSession) {
+      removeInterviewSession(activeInterviewSession.sessionId);
+      setInterviewTrack(activeInterviewSession.track);
+      setInterviewType(activeInterviewSession.interviewType);
+      setInterviewCount(activeInterviewSession.totalQuestions);
+    }
+    setInterviewSubjectDraft('');
     playTapSound();
   };
 
@@ -8905,6 +9075,27 @@ I don't see that on the page.
             />
           )}
 
+          {/* Interview Coach Mode Active Card */}
+          {interviewEnabled && (
+            <InterviewSessionCard
+              theme={theme}
+              session={activeInterviewSession}
+              track={interviewTrack}
+              interviewType={interviewType}
+              questionCount={interviewCount}
+              subjectDraft={interviewSubjectDraft}
+              loading={loading}
+              onTrackChange={setInterviewTrack}
+              onInterviewTypeChange={setInterviewType}
+              onQuestionCountChange={setInterviewCount}
+              onSubjectDraftChange={setInterviewSubjectDraft}
+              onStart={startInterviewSession}
+              onQuickAction={handleInterviewQuickAction}
+              onNewInterview={handleInterviewReset}
+              onDisable={toggleInterview}
+            />
+          )}
+
           {/* Automation Studio Active Card (shown at top when on welcome screen) */}
           {automationEnabled && isOnlyWelcome && (
             <AutomationStudioCard
@@ -9478,6 +9669,24 @@ I don't see that on the page.
                             >
                               <GraduationCap size={11} className="text-lime-400" />
                               <span>Tutor</span>
+                            </span>
+                          </div>
+                        )}
+
+                        {/* Interview Coach Indicator Tag */}
+                        {message.tool === 'interview' && (
+                          <div className="flex items-center gap-2 pt-1 pb-0.5">
+                            <span
+                              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-medium border ${
+                                theme === 'classic'
+                                  ? 'bg-fuchsia-950/70 text-fuchsia-300 border-fuchsia-500/40'
+                                  : theme === 'fulldark'
+                                  ? 'bg-[#1e1e1e] text-fuchsia-300 border-[#2e2e2e]'
+                                  : 'bg-zinc-800 text-fuchsia-300 border-zinc-700/60'
+                              }`}
+                            >
+                              <Briefcase size={11} className="text-fuchsia-400" />
+                              <span>Interview Coach</span>
                             </span>
                           </div>
                         )}
@@ -11254,6 +11463,10 @@ I don't see that on the page.
                     ? 'Describe the image you want to generate...'
                     : tutorEnabled
                     ? 'Ask your tutor a question...'
+                    : interviewEnabled
+                    ? activeInterviewSession
+                      ? 'Type your interview answer, or say "end interview" for feedback...'
+                      : 'e.g. Interview me for Senior Frontend Dev, or interview me to design a logo...'
                     : automationEnabled
                     ? 'Describe a goal to automate, or ask for a plan change...'
                     : 'Ask NEXUS AI anything...'
@@ -11265,6 +11478,8 @@ I don't see that on the page.
                     ? 'Describe image prompt'
                     : tutorEnabled
                     ? 'Message your tutor'
+                    : interviewEnabled
+                    ? 'Answer your interviewer'
                     : automationEnabled
                     ? 'Describe your automation'
                     : 'Message NEXUS AI'
@@ -11338,7 +11553,7 @@ I don't see that on the page.
                   type="button"
                   onClick={() => setMoreOptionsOpen((prev) => !prev)}
                   className={`text-xs p-1.5 rounded-lg border transition-all flex items-center justify-center gap-1 ${
-                    moreOptionsOpen || architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled
+                    moreOptionsOpen || architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled
                       ? theme === 'classic'
                         ? 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40 shadow-[0_0_8px_rgba(6,182,212,0.2)]'
                         : theme === 'fulldark'
@@ -11353,7 +11568,7 @@ I don't see that on the page.
                   title={
                     moreOptionsOpen
                       ? 'Close quick modes menu'
-                      : 'Specialist Modes (mutually exclusive): Architect, Data Analysis, Multi Chat, Voice AI, Coder, Web Fetcher, Wikimedia, Scholar, Tutor, Automation, New Agent, Swarm Live, Commander'
+                      : 'Specialist Modes (mutually exclusive): Architect, Data Analysis, Multi Chat, Voice AI, Coder, Web Fetcher, Wikimedia, Scholar, Tutor, Interview Coach, Automation, New Agent, Swarm Live, Commander'
                   }
                   aria-label="More options"
                   aria-expanded={moreOptionsOpen}
@@ -11364,7 +11579,7 @@ I don't see that on the page.
                       moreOptionsOpen ? 'rotate-180 text-cyan-400' : ''
                     }`}
                   />
-                  {(architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled) && (
+                  {(architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled) && (
                     <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
                   )}
                 </button>
@@ -12062,6 +12277,53 @@ I don't see that on the page.
                       </div>
                     </button>
 
+                    {/* 6.65 Interview Coach Toggle */}
+                    <button
+                      type="button"
+                      onClick={toggleInterview}
+                      className={`w-full p-2 rounded-xl border text-left flex items-center justify-between transition-all ${
+                        interviewEnabled
+                          ? 'border-fuchsia-500/40 bg-fuchsia-950/30 text-fuchsia-200 shadow-[0_0_10px_rgba(217,70,239,0.15)]'
+                          : 'border-transparent hover:bg-zinc-800/60 text-zinc-300'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div
+                          className={`w-7 h-7 rounded-lg grid place-items-center shrink-0 ${
+                            interviewEnabled
+                              ? 'bg-fuchsia-500/20 text-fuchsia-300 border border-fuchsia-500/30'
+                              : 'bg-zinc-800 text-zinc-400'
+                          }`}
+                        >
+                          <Briefcase size={13} />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                            <span>Interview Coach</span>
+                            {interviewEnabled && (
+                              <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-fuchsia-950 text-fuchsia-300 border border-fuchsia-500/40">
+                                ON
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] text-zinc-400 truncate">
+                            Job mock, discovery & scorecard
+                          </div>
+                        </div>
+                      </div>
+                      <div
+                        className={`w-8 h-4 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                          interviewEnabled ? 'bg-fuchsia-500' : 'bg-zinc-700'
+                        }`}
+                      >
+                        <div
+                          className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                            interviewEnabled ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </div>
+                    </button>
+
                     {/* 6.7 Automation Toggle */}
                     <button
                       type="button"
@@ -12292,9 +12554,9 @@ I don't see that on the page.
                 <button
                   type="button"
                   onClick={toggleDeepResearch}
-                  disabled={tutorEnabled || automationEnabled}
+                  disabled={tutorEnabled || interviewEnabled || automationEnabled}
                   className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 ${
-                    tutorEnabled || automationEnabled
+                    tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : deepResearchEnabled
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 font-medium shadow-[0_0_10px_rgba(16,185,129,0.15)]'
@@ -12305,9 +12567,11 @@ I don't see that on the page.
                       : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
                   }`}
                   title={
-                    tutorEnabled || automationEnabled
+                    tutorEnabled || interviewEnabled || automationEnabled
                       ? automationEnabled
                         ? 'Disabled while Automation is ON (turn off Automation to use Deep Research)'
+                        : interviewEnabled
+                        ? 'Disabled while Interview Coach is ON (turn off Interview Coach to use Deep Research)'
                         : 'Disabled while Tutor is ON (turn off Tutor to use Deep Research)'
                       : deepResearchEnabled
                       ? 'Deep Research is ON: routes queries through JARVIS multi-agent research pipeline (Planner → Researcher → Fact Checker → Advisor → Reviewer → Synthesizer)'
@@ -12333,10 +12597,10 @@ I don't see that on the page.
                   onPointerLeave={cancelWebSearchPointer}
                   onPointerCancel={cancelWebSearchPointer}
                   onContextMenu={(e) => e.preventDefault()}
-                  disabled={deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || automationEnabled}
+                  disabled={deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled}
                   style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
                   className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 select-none ${
-                    deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || automationEnabled
+                    deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : webSearchEnabled && webSearchExtendedEnabled
                       ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/50 shadow-[0_0_10px_rgba(6,182,212,0.25)] font-medium'
@@ -12357,6 +12621,8 @@ I don't see that on the page.
                       ? 'Disabled while Data Analysis is ON (Specialist data agent active without automatic search)'
                       : tutorEnabled
                       ? 'Disabled while Tutor is ON (Socratic lessons run without automatic search)'
+                      : interviewEnabled
+                      ? 'Disabled while Interview Coach is ON (interviews run without automatic search)'
                       : automationEnabled
                       ? 'Disabled while Automation is ON (workflows manage their own web steps)'
                       : webSearchEnabled && webSearchExtendedEnabled
@@ -12369,7 +12635,7 @@ I don't see that on the page.
                   <Globe
                     size={12}
                     className={
-                      !deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !automationEnabled && webSearchEnabled
+                      !deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !interviewEnabled && !automationEnabled && webSearchEnabled
                         ? webSearchExtendedEnabled
                           ? 'text-cyan-300'
                           : 'text-cyan-400'
@@ -12377,7 +12643,7 @@ I don't see that on the page.
                     }
                   />
                   <span>Web Search</span>
-                  {!deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !automationEnabled && webSearchEnabled && (
+                  {!deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !interviewEnabled && !automationEnabled && webSearchEnabled && (
                     <span
                       className={`w-1.5 h-1.5 rounded-full ${
                         webSearchExtendedEnabled
@@ -12386,7 +12652,7 @@ I don't see that on the page.
                       }`}
                     />
                   )}
-                  {!deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !automationEnabled && webSearchEnabled && webSearchExtendedEnabled && (
+                  {!deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !interviewEnabled && !automationEnabled && webSearchEnabled && webSearchExtendedEnabled && (
                     <span className="text-[9px] font-bold px-1 py-0.2 rounded bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 leading-none shrink-0">
                       20
                     </span>
@@ -12402,10 +12668,10 @@ I don't see that on the page.
                   onPointerLeave={cancelImagePointer}
                   onPointerCancel={cancelImagePointer}
                   onContextMenu={(e) => e.preventDefault()}
-                  disabled={deepResearchEnabled || tutorEnabled || automationEnabled}
+                  disabled={deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled}
                   style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
                   className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 select-none ${
-                    deepResearchEnabled || tutorEnabled || automationEnabled
+                    deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : imageGenEnabled
                       ? 'bg-purple-500/15 text-purple-300 border-purple-500/40 font-medium shadow-[0_0_10px_rgba(168,85,247,0.15)]'
@@ -12416,9 +12682,11 @@ I don't see that on the page.
                       : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
                   }`}
                   title={
-                    tutorEnabled || automationEnabled
+                    tutorEnabled || interviewEnabled || automationEnabled
                       ? automationEnabled
                         ? 'Disabled while Automation is ON (turn off Automation to generate images)'
+                        : interviewEnabled
+                        ? 'Disabled while Interview Coach is ON (turn off Interview Coach to generate images)'
                         : 'Disabled while Tutor is ON (turn off Tutor to generate images)'
                       : 'Tap: use my exact prompt. Hold: Smart AI Enhance.'
                   }
@@ -12472,6 +12740,8 @@ I don't see that on the page.
                         ? 'bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white hover:from-purple-400 hover:to-fuchsia-500 cursor-pointer shadow-[0_0_18px_rgba(168,85,247,0.7)] scale-105'
                         : tutorEnabled
                         ? 'bg-gradient-to-br from-lime-400 to-emerald-500 text-[#08120a] hover:from-lime-300 hover:to-emerald-400 cursor-pointer shadow-[0_0_18px_rgba(132,204,22,0.7)] scale-105'
+                        : interviewEnabled
+                        ? 'bg-gradient-to-br from-fuchsia-500 to-pink-500 text-white hover:from-fuchsia-400 hover:to-pink-400 cursor-pointer shadow-[0_0_18px_rgba(217,70,239,0.7)] scale-105'
                         : automationEnabled
                         ? 'bg-gradient-to-br from-cyan-400 to-teal-500 text-[#041316] hover:from-cyan-300 hover:to-teal-400 cursor-pointer shadow-[0_0_18px_rgba(34,211,238,0.7)] scale-105'
                         : 'bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 text-white hover:brightness-110 cursor-pointer shadow-[0_0_18px_rgba(99,102,241,0.65)] scale-105'
@@ -13697,7 +13967,7 @@ I don't see that on the page.
                         )}
                       </div>
                       <p className="text-[11.5px] text-zinc-400 mt-0.5 truncate">
-                        Multi Chat, Architect, Data Analysis, Coder, Web Fetcher, Wikimedia, Scholar, Tutor
+                        Multi Chat, Architect, Data Analysis, Coder, Web Fetcher, Wikimedia, Scholar, Tutor, Interview Coach
                       </p>
                     </div>
                   </div>
@@ -14549,6 +14819,81 @@ I don't see that on the page.
                           <div
                             className={`w-5 h-5 rounded-full bg-white shadow-md transition-transform duration-200 ${
                               tutorEnabled ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="h-px bg-zinc-800/80" />
+
+                    {/* 6.65 Interview Coach Toggle */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Briefcase size={15} className="text-fuchsia-400" />
+                          <h4 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+                            Interview Coach
+                          </h4>
+                        </div>
+                        <span
+                          className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full border ${
+                            interviewEnabled
+                              ? 'bg-fuchsia-950/80 text-fuchsia-300 border-fuchsia-500/50 shadow-[0_0_8px_rgba(217,70,239,0.2)]'
+                              : 'bg-zinc-800 text-zinc-500 border-zinc-700/60'
+                          }`}
+                        >
+                          {interviewEnabled ? 'ACTIVE' : 'DISABLED'}
+                        </span>
+                      </div>
+
+                      <p className="text-xs text-zinc-400 leading-relaxed">
+                        When enabled, AI Assistant acts as a realistic interviewer in Mode A (Job Mock Interview with escalating difficulty, dynamic follow-ups, and a Career Coach Hire Signal scorecard) or Mode B (Task &amp; Creative Discovery that clarifies preferences one question at a time before summarizing and executing).
+                      </p>
+
+                      <div
+                        onClick={toggleInterview}
+                        className={`p-3.5 rounded-xl border flex items-center justify-between cursor-pointer transition-all ${
+                          interviewEnabled
+                            ? 'border-fuchsia-500/40 bg-fuchsia-950/20 shadow-[0_0_15px_rgba(217,70,239,0.12)]'
+                            : 'border-zinc-800 bg-zinc-900/60 hover:bg-zinc-800 hover:border-zinc-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div
+                            className={`w-9 h-9 rounded-xl grid place-items-center transition-colors ${
+                              interviewEnabled
+                                ? 'bg-fuchsia-500/20 border border-fuchsia-500/40 text-fuchsia-300'
+                                : 'bg-zinc-800 border border-zinc-700 text-zinc-400'
+                            }`}
+                          >
+                            <Briefcase size={18} />
+                          </div>
+                          <div>
+                            <div className="text-xs font-semibold text-zinc-100 flex items-center gap-2">
+                              <span>Enable Interview Coach</span>
+                              {interviewEnabled && (
+                                <span className="text-[10px] font-mono text-fuchsia-300 bg-fuchsia-950/80 px-1.5 py-0.2 rounded border border-fuchsia-500/40">
+                                  Mock &amp; Discovery
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] text-zinc-400 mt-0.5">
+                              {interviewEnabled
+                                ? 'One question at a time with progress tracking & evaluation summary'
+                                : 'Standard conversational responses'}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div
+                          className={`w-11 h-6 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                            interviewEnabled ? 'bg-fuchsia-500 shadow-[0_0_8px_rgba(217,70,239,0.4)]' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <div
+                            className={`w-5 h-5 rounded-full bg-white shadow-md transition-transform duration-200 ${
+                              interviewEnabled ? 'translate-x-5' : 'translate-x-0'
                             }`}
                           />
                         </div>
