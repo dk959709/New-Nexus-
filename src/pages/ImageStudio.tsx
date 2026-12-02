@@ -34,7 +34,12 @@ import { HeartBurst } from '@/components/imagestudio/HeartBurst';
 import { SpotlightCard } from '@/components/imagestudio/SpotlightCard';
 import { storage } from '@/lib/storage';
 import { playTapSound } from '@/lib/audio';
-import { enhanceImagePromptWithAI } from '@/services/imageGenerationService';
+import {
+  enhanceImagePromptWithAI,
+  enhanceImagePromptWithSkills,
+  IMAGE_SKILL_OPTIONS,
+  type ImageSkillId,
+} from '@/services/imageGenerationService';
 import {
   getStoredGeneratedImages,
   saveGeneratedImageToIndexedDb,
@@ -480,7 +485,19 @@ export function ImageStudio() {
   const [recipes, setRecipes] = useState<ImageRecipe[]>(() => storage.getImageRecipes());
   const [quickEnhance, setQuickEnhance] = useState(false);
   const [smartAiEnhance, setSmartAiEnhance] = useState(false);
+  const [imageSkillsEnabled, setImageSkillsEnabled] = useState(false);
+  const [selectedImageSkills, setSelectedImageSkills] = useState<ImageSkillId[]>(['cinematic']);
   const [nologo, setNologo] = useState(true);
+
+  const toggleImageSkill = useCallback((skillId: ImageSkillId) => {
+    setSelectedImageSkills((prev) => {
+      if (prev.includes(skillId)) {
+        return prev.length > 1 ? prev.filter((id) => id !== skillId) : prev;
+      }
+      return [...prev, skillId];
+    });
+    playTapSound();
+  }, []);
 
   const [loading, setLoading] = useState(false);
   const [loadingPhase, setLoadingPhase] = useState<'idle' | 'enhancing' | 'generating'>('idle');
@@ -1532,8 +1549,20 @@ export function ImageStudio() {
     let promptToUse = rawInputPrompt;
     let enhancedPromptUsed: string | undefined = undefined;
 
-    // Phase 1: Smart AI Enhance (if enabled)
-    if (smartAiEnhance && !options?.skipEnhance) {
+    // Phase 1: Image Skills or Smart AI Enhance (if enabled; OFF = 100% unchanged original behavior)
+    if (imageSkillsEnabled && selectedImageSkills.length > 0 && !options?.skipEnhance) {
+      setLoadingPhase('enhancing');
+      try {
+        const enhanced = await enhanceImagePromptWithSkills(rawInputPrompt, selectedImageSkills);
+        if (enhanced) {
+          promptToUse = enhanced;
+          enhancedPromptUsed = enhanced;
+          setLastEnhancedPrompt(enhanced);
+        }
+      } catch (enhanceErr) {
+        console.warn('[ImageStudio] Image Skills enhance failed, proceeding with original prompt:', enhanceErr);
+      }
+    } else if (smartAiEnhance && !options?.skipEnhance) {
       setLoadingPhase('enhancing');
       try {
         const enhanced = await enhanceImagePromptWithAI(rawInputPrompt);
@@ -2282,7 +2311,17 @@ export function ImageStudio() {
 
     // Enhance once so every variation in the sweep shares the same prompt text
     let basePrompt = rawPrompt;
-    if (smartAiEnhance) {
+    if (imageSkillsEnabled && selectedImageSkills.length > 0) {
+      try {
+        const enhanced = await enhanceImagePromptWithSkills(rawPrompt, selectedImageSkills);
+        if (enhanced) {
+          basePrompt = enhanced;
+          setLastEnhancedPrompt(enhanced);
+        }
+      } catch (enhanceErr) {
+        console.warn('[ImageStudio] Variation Image Skills enhance failed, using original prompt:', enhanceErr);
+      }
+    } else if (smartAiEnhance) {
       try {
         const enhanced = await enhanceImagePromptWithAI(rawPrompt);
         if (enhanced) {
@@ -3285,7 +3324,10 @@ export function ImageStudio() {
                     onChange={(e) => {
                       const val = e.target.checked;
                       setQuickEnhance(val);
-                      if (val) setSmartAiEnhance(false);
+                      if (val) {
+                        setSmartAiEnhance(false);
+                        setImageSkillsEnabled(false);
+                      }
                       playTapSound();
                     }}
                     className="sr-only"
@@ -3315,7 +3357,10 @@ export function ImageStudio() {
                   onClick={() => {
                     const next = !smartAiEnhance;
                     setSmartAiEnhance(next);
-                    if (next) setQuickEnhance(false);
+                    if (next) {
+                      setQuickEnhance(false);
+                      setImageSkillsEnabled(false);
+                    }
                     playTapSound();
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-medium inline-flex items-center gap-1.5 border transition cursor-pointer active:scale-95 ${
@@ -3332,6 +3377,44 @@ export function ImageStudio() {
                   </span>
                 </button>
 
+                {/* Image Skills Toggle Switch */}
+                <label
+                  className="inline-flex items-center gap-2 cursor-pointer select-none"
+                  title="Use ~/.agents/skills/ prompt skills (adapted for still photography without camera motion). OFF = original behavior."
+                >
+                  <input
+                    type="checkbox"
+                    checked={imageSkillsEnabled}
+                    onChange={(e) => {
+                      const val = e.target.checked;
+                      setImageSkillsEnabled(val);
+                      if (val) {
+                        setSmartAiEnhance(false);
+                        setQuickEnhance(false);
+                      }
+                      playTapSound();
+                    }}
+                    className="sr-only"
+                  />
+                  <Layers size={12} className={imageSkillsEnabled ? 'text-cyan-400' : 'text-gray-400'} />
+                  <span className={`text-[11px] font-mono ${imageSkillsEnabled ? 'text-cyan-300' : 'text-gray-400'}`}>
+                    Image Skills
+                  </span>
+                  <div
+                    className={`w-8 h-4 rounded-full relative flex items-center px-0.5 transition-colors ${
+                      imageSkillsEnabled
+                        ? 'bg-gradient-to-r from-cyan-500 to-violet-500'
+                        : 'bg-[#181822] border border-[#2a2a3a]'
+                    }`}
+                  >
+                    <div
+                      className={`w-3 h-3 bg-white rounded-full shadow transition-transform ${
+                        imageSkillsEnabled ? 'translate-x-3.5' : 'translate-x-0 bg-gray-400'
+                      }`}
+                    />
+                  </div>
+                </label>
+
                 {/* Clean Render (No Logo) Toggle */}
                 <label className="inline-flex items-center gap-1.5 text-[11px] font-mono text-gray-400 hover:text-gray-200 cursor-pointer select-none">
                   <input
@@ -3343,6 +3426,41 @@ export function ImageStudio() {
                   <span>Clean Render</span>
                 </label>
               </div>
+
+              {/* Image Skills Selector Row (visible only when Image Skills toggle is ON) */}
+              {imageSkillsEnabled && (
+                <div className="mt-1 p-2 rounded-lg bg-[#12121a] border border-cyan-500/30 flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[10px] font-mono text-cyan-300 uppercase tracking-wider">
+                      Select or combine skills
+                    </span>
+                    <span className="text-[10px] font-mono text-gray-500">
+                      Still-photo mode (no camera motion)
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {IMAGE_SKILL_OPTIONS.map((skill) => {
+                      const active = selectedImageSkills.includes(skill.id);
+                      return (
+                        <button
+                          key={skill.id}
+                          type="button"
+                          onClick={() => toggleImageSkill(skill.id)}
+                          title={`${skill.skillName}: ${skill.description}`}
+                          className={`px-2 py-1 rounded-md text-[11px] font-mono inline-flex items-center gap-1 border transition cursor-pointer active:scale-95 ${
+                            active
+                              ? 'bg-cyan-500/20 border-cyan-400/60 text-cyan-200'
+                              : 'bg-[#181822] border-[#262635] text-gray-400 hover:text-gray-200'
+                          }`}
+                        >
+                          {active && <Check size={10} className="text-cyan-300" />}
+                          <span>{skill.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 

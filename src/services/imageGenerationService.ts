@@ -508,3 +508,97 @@ export async function enhanceImagePromptWithAI(rawPrompt: string): Promise<strin
   return null;
 }
 
+export type ImageSkillId = 'cinematic' | 'video-prompting' | 'realistic';
+
+export interface ImageSkillOption {
+  id: ImageSkillId;
+  label: string;
+  skillName: string;
+  description: string;
+}
+
+export const IMAGE_SKILL_OPTIONS: ImageSkillOption[] = [
+  {
+    id: 'cinematic',
+    label: 'Skill 1 · Cinematic',
+    skillName: 'cinematic-video-prompt-skill',
+    description: 'Shot size, angle, lighting, composition, color grading & lens optics',
+  },
+  {
+    id: 'video-prompting',
+    label: 'Skill 2 · Visual & Identity',
+    skillName: 'video-prompting',
+    description: 'Subject/wardrobe precision, visual anchoring & clean parameter-free text',
+  },
+  {
+    id: 'realistic',
+    label: 'Skill 3 · Realistic Capture',
+    skillName: 'realistic-video-prompting',
+    description: 'Authentic camera physics, real-world texture & reduced AI polish',
+  },
+];
+
+const SKILL_INSTRUCTIONS: Record<ImageSkillId, string> = {
+  cinematic:
+    '[Skill 1: cinematic-video-prompt-skill (Still Photo Adaptation)] Apply the still-photography formula: [Shot size + Angle], [Subject + appearance], [Action/Pose], [Setting + matching weather], [Lighting], [Composition (rule of thirds, depth layers, foreground framing, leading lines)], [Style + color grading], [Mood], [Lens & technical (e.g. 35mm/50mm/85mm, shallow depth of field, subtle film grain)]. Pick 1-2 crisp keywords per block; never mix contradictory weather and lighting.',
+  'video-prompting':
+    '[Skill 2: video-prompting (Still Photo Adaptation)] Anchor subject identity, wardrobe, materials, and spatial relationships with concrete visual specificity. Never include model names, aspect ratios, resolutions, timestamps, durations, or API/control parameter names in the prompt text.',
+  realistic:
+    '[Skill 3: realistic-video-prompting (Still Photo Adaptation)] Ground the scene in believable real-world capture physics: authentic physical environment evidence (weather, surfaces, period-accurate details), natural light response, real optical lens/sensor characteristics, and candid unposed realism while avoiding synthetic commercial AI polish.',
+};
+
+/**
+ * Enhances an image prompt using one or more selected prompt skills adapted for still photography
+ * (strictly excluding camera movement or video-only cues).
+ * Returns the enhanced prompt string, or null if enhancement fails or no skills are selected.
+ */
+export async function enhanceImagePromptWithSkills(
+  rawPrompt: string,
+  selectedSkills: ImageSkillId[]
+): Promise<string | null> {
+  const trimmed = rawPrompt.trim();
+  if (!trimmed || selectedSkills.length === 0) return null;
+
+  const activeInstructions = selectedSkills
+    .map((id) => SKILL_INSTRUCTIONS[id])
+    .filter(Boolean)
+    .join('\n');
+
+  const systemPrompt = [
+    'You are an expert still-photography prompt engineer. Rewrite the user\'s raw idea into a single, cohesive, vivid still-photograph prompt by combining the selected skill guidelines below.',
+    activeInstructions,
+    'CRITICAL STILL-PHOTOGRAPHY RULES:',
+    '- Adapt all guidance strictly for a SINGLE STILL PHOTOGRAPH.',
+    '- NEVER include camera movement words (no dolly, pan, tilt, tracking, crane, orbit, zoom, handheld motion, or continuous take) and NEVER include video durations, timestamps, or audio cues.',
+    '- Preserve the user\'s original subject, historical era, and core intent.',
+    '- Return ONLY the final enhanced prompt text in English, with no quotes, labels, or explanations.',
+  ].join('\n\n');
+
+  try {
+    const activeAiProvider = storage.getActiveAIProvider();
+    const enhanceRes = await api.jarvisAgentCall({
+      agentId: 'image-prompt-enhancer',
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: trimmed },
+      ],
+      providerConfig: activeAiProvider,
+      temperature: 0.65,
+      maxTokens: 400,
+      timeoutMs: 25000,
+    });
+
+    if (enhanceRes?.ok && enhanceRes.text && enhanceRes.text.trim().length > 0) {
+      let cleaned = enhanceRes.text.trim();
+      cleaned = cleaned.replace(/^["'“”]+|["'“”]+$/g, '').trim();
+      cleaned = cleaned.replace(/^(?:Enhanced prompt|Improved prompt|Rewritten prompt|Prompt):\s*/i, '').trim();
+      if (cleaned.length > 0) {
+        return cleaned;
+      }
+    }
+  } catch (enhanceErr) {
+    console.warn('[ImageSkills] Skill enhancement failed, proceeding with original prompt:', enhanceErr);
+  }
+  return null;
+}
+
