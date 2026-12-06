@@ -418,21 +418,38 @@ nexusCliRouter.post('/api/cli/search', async (req: Request, res: Response) => {
   }
 });
 
+function pickTextProviderConfig(): Record<string, unknown> | undefined {
+  const store = readStoredProviders();
+  const list = Array.isArray(store.textProviders) ? (store.textProviders as Record<string, unknown>[]) : [];
+  for (const prov of list) {
+    const keys = Array.isArray(prov.keys) ? (prov.keys as StoredKey[]) : [];
+    const activeKey = keys.find((k) => (k.key || '').trim() && k.enabled !== false);
+    if (activeKey && prov.url && prov.model) {
+      return {
+        apiUrl: prov.url,
+        apiKey: (activeKey.key || '').trim(),
+        model: prov.model,
+      };
+    }
+  }
+  return undefined;
+}
+
 nexusCliRouter.post('/api/cli/chat', async (req: Request, res: Response) => {
   const body = (req.body || {}) as { prompt?: string; systemPrompt?: string };
   const prompt = (body.prompt || '').trim();
   if (!prompt) {
     return res.status(400).json({ ok: false, error: 'prompt is required' });
   }
+  const providerConfig = pickTextProviderConfig();
   try {
     const upstream = await fetch(`${getLocalBaseUrl()}/api/ai/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        messages: [
-          ...(body.systemPrompt ? [{ role: 'system', content: body.systemPrompt }] : []),
-          { role: 'user', content: prompt },
-        ],
+        message: prompt,
+        ...(body.systemPrompt ? { memory: body.systemPrompt } : {}),
+        ...(providerConfig ? { providerConfig } : {}),
       }),
       signal: AbortSignal.timeout(60_000),
     });
