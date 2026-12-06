@@ -29,6 +29,7 @@ import { skillsRouter } from './routes/skills.js';
 import { fluxSchnellRouter } from './routes/fluxSchnell.js';
 import { fluxDevRouter } from './routes/fluxDev.js';
 import { hfSpacesRouter } from './routes/hfSpaces.js';
+import { nexusCliRouter } from './routes/nexusCli.js';
 import { integrationsRouter } from './routes/integrations.js';
 import { automationRouter } from './routes/automation.js';
 import { startAutomationScheduler } from './automationScheduler.js';
@@ -3885,6 +3886,7 @@ async function startServer() {
   app.use(fluxSchnellRouter);
   app.use(fluxDevRouter);
   app.use(hfSpacesRouter);
+  app.use(nexusCliRouter);
   app.use(integrationsRouter);
   app.use(automationRouter);
 

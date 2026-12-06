@@ -567,6 +567,49 @@ The **AI Assistant** includes three specialized interactive engines for guided e
 - Automatically detects or opens HTML, CSS, JavaScript, React/TSX, and SVG code artifacts in a split-screen interactive sandbox.
 - Includes live preview execution, responsive viewport switcher (Desktop / Tablet / Mobile), integrated console log inspector, raw code editor, and one-click download/copy.`;
 
+  // Section 20: Nexus CLI & MCP (Headless Agent Control)
+  const nexusCliText = `### 20. Nexus CLI & MCP — Fast Headless Control (No Browser Needed)
+
+Control **NEXUS** directly from **AntiGem (AGY)**, **OpenCode**, **Claude Code**, **Hermes**, or \`curl\` using the token-protected \`/api/cli/*\` endpoints and \`scripts/nexus_mcp_server.py\` — without opening a browser or taking screenshots.
+
+#### 1. Server Setup (Render / Local)
+Set a secret token in your Render Environment Variables (or \`.env\`):
+\`\`\`bash
+NEXUS_CLI_TOKEN="your-secret-nexus-cli-token"
+\`\`\`
+
+#### 2. Available Headless Endpoints (\`Authorization: Bearer <NEXUS_CLI_TOKEN>\`)
+- \`GET /api/cli/status\` — Check server uptime, synced provider counts, and available ZeroGPU presets.
+- \`GET /api/cli/providers\` & \`POST /api/cli/providers\` — Read or upload your \`nexus-ai-providers-*.json\` backup directly to the server.
+- \`POST /api/cli/generate\` — Generate images or videos (\`z-image-turbo\`, \`flux2-klein-4b\`, \`ltx-video-distilled\`, \`flux-schnell\`, \`flux-dev\`) using your synced HF tokens.
+- \`POST /api/cli/search\` — Run web search via Nexus.
+- \`POST /api/cli/chat\` — Send prompts to Nexus AI chat.
+
+#### 3. MCP Config for AGY / OpenCode / Claude Code
+Add this to \`mcp_config.json\` or \`opencode.json\`:
+\`\`\`json
+{
+  "mcpServers": {
+    "nexus": {
+      "command": "python3",
+      "args": ["/path/to/scripts/nexus_mcp_server.py"],
+      "env": {
+        "NEXUS_URL": "https://new-nexus.onrender.com",
+        "NEXUS_CLI_TOKEN": "your-secret-nexus-cli-token"
+      }
+    }
+  }
+}
+\`\`\`
+
+#### 4. Quick \`curl\` Example
+\`\`\`bash
+curl -X POST https://new-nexus.onrender.com/api/cli/generate \\
+  -H "Authorization: Bearer $NEXUS_CLI_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"prompt":"cyberpunk city at night","model":"z-image-turbo"}'
+\`\`\``;
+
   const sections: DocSection[] = [
     {
       id: 'overview',
@@ -701,6 +744,13 @@ The **AI Assistant** includes three specialized interactive engines for guided e
       icon: GraduationCap,
       text: assistantAdvancedText,
     },
+    {
+      id: 'nexus-cli-mcp',
+      title: 'Nexus CLI & MCP (Headless Control)',
+      badge: 'Fast Agent API',
+      icon: Terminal,
+      text: nexusCliText,
+    },
   ];
 
   const fullDocumentationText = `# NEXUS INTELLIGENCE & JARVIS SYSTEM DOCUMENTATION
@@ -781,6 +831,10 @@ ${customSkillsText}
 --------------------------------------------------------------------------------
 
 ${assistantAdvancedText}
+
+--------------------------------------------------------------------------------
+
+${nexusCliText}
 
 ================================================================================
 End of NEXUS Documentation
@@ -2778,6 +2832,92 @@ End of NEXUS Documentation
                 </p>
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Section 20: Nexus CLI & MCP (Headless Agent Control) */}
+        <div
+          id="doc-nexus-cli-mcp"
+          className="rounded-xl border border-slate-800 bg-slate-900/70 backdrop-blur-sm p-5 sm:p-6 shadow-xl"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+            <div className="flex items-center gap-3">
+              <div className="w-9 h-9 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+                <Terminal size={18} />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-100 m-0">
+                  20. Nexus CLI &amp; MCP (Headless Agent Control)
+                </h3>
+                <span className="text-[11px] font-mono text-emerald-400">
+                  Fast Agent API • No Browser or Screenshots Needed
+                </span>
+              </div>
+            </div>
+            <button
+              onClick={() => handleCopySection('nexus-cli-mcp', nexusCliText)}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-medium text-slate-200 transition-colors cursor-pointer"
+            >
+              {copiedSection === 'nexus-cli-mcp' ? (
+                <>
+                  <Check size={13} className="text-emerald-400" />
+                  <span className="text-emerald-400">Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy size={13} />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="mt-5 space-y-4 text-xs sm:text-sm text-slate-300 leading-relaxed">
+            <p>
+              Control NEXUS directly from <strong className="text-slate-100">AntiGem (AGY)</strong>,{' '}
+              <strong className="text-slate-100">OpenCode</strong>,{' '}
+              <strong className="text-slate-100">Claude Code</strong>, or{' '}
+              <code className="text-emerald-300">curl</code> using the token-protected{' '}
+              <code className="text-cyan-300">/api/cli/*</code> endpoints and{' '}
+              <code className="text-cyan-300">scripts/nexus_mcp_server.py</code>.
+            </p>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              <div className="p-3.5 rounded-lg bg-slate-950/80 border border-emerald-500/30 space-y-1.5">
+                <div className="font-semibold text-emerald-300 text-xs flex items-center gap-1.5">
+                  <Key size={14} /> 1. Set NEXUS_CLI_TOKEN on Render
+                </div>
+                <p className="text-xs text-slate-400 m-0">
+                  Add <code className="text-emerald-300">NEXUS_CLI_TOKEN</code> in Render Environment Variables. All{' '}
+                  <code className="text-cyan-300">/api/cli/*</code> routes require{' '}
+                  <code className="text-slate-200">Authorization: Bearer &lt;token&gt;</code>.
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-lg bg-slate-950/80 border border-cyan-500/30 space-y-1.5">
+                <div className="font-semibold text-cyan-300 text-xs flex items-center gap-1.5">
+                  <Server size={14} /> 2. Available MCP Tools
+                </div>
+                <p className="text-xs text-slate-400 m-0">
+                  <code>nexus_status</code>, <code>nexus_sync_providers</code>,{' '}
+                  <code>nexus_generate_media</code> (Z-Image-Turbo, FLUX.2 Klein 4B, LTX Video),{' '}
+                  <code>nexus_search</code>, and <code>nexus_chat</code>.
+                </p>
+              </div>
+            </div>
+
+            <pre className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-slate-300 overflow-x-auto">{`{
+  "mcpServers": {
+    "nexus": {
+      "command": "python3",
+      "args": ["/path/to/scripts/nexus_mcp_server.py"],
+      "env": {
+        "NEXUS_URL": "https://new-nexus.onrender.com",
+        "NEXUS_CLI_TOKEN": "your-secret-nexus-cli-token"
+      }
+    }
+  }
+}`}</pre>
           </div>
         </div>
       </div>
