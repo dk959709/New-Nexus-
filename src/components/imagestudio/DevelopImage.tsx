@@ -17,6 +17,7 @@ export const DevelopImage = memo(function DevelopImage({
 }: DevelopImageProps) {
   const imageRef = useRef<HTMLImageElement | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const isVideo = src.startsWith('data:video/') || /\.(mp4|webm|mov)(\?|$)/i.test(src);
 
   useEffect(() => {
     setLoaded(false);
@@ -39,16 +40,28 @@ export const DevelopImage = memo(function DevelopImage({
           </span>
         </div>
       )}
-      <img
-        ref={imageRef}
-        src={src}
-        alt={alt}
-        decoding="async"
-        onClick={onClick}
-        onLoad={() => setLoaded(true)}
-        draggable={false}
-        className={`is-develop-img ${loaded ? 'is-developed' : ''} ${className ?? ''}`}
-      />
+      {isVideo ? (
+        <video
+          src={src}
+          controls
+          autoPlay
+          loop
+          playsInline
+          onLoadedData={() => setLoaded(true)}
+          className={`is-develop-img ${loaded ? 'is-developed' : ''} ${className ?? ''}`}
+        />
+      ) : (
+        <img
+          ref={imageRef}
+          src={src}
+          alt={alt}
+          decoding="async"
+          onClick={onClick}
+          onLoad={() => setLoaded(true)}
+          draggable={false}
+          className={`is-develop-img ${loaded ? 'is-developed' : ''} ${className ?? ''}`}
+        />
+      )}
       {loaded && (
         <span
           aria-hidden="true"

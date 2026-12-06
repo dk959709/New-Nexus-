@@ -1645,7 +1645,7 @@ export function ImageStudio() {
           console.groupEnd();
 
           const controller = new AbortController();
-          const postTimeoutMs = activeProvider.url?.includes('flux-dev') ? 110000 : 45000;
+          const postTimeoutMs = /flux-dev|z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(activeProvider.url || '') ? 150000 : 45000;
           const timeoutId = setTimeout(() => controller.abort(), postTimeoutMs);
 
           try {

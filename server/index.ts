@@ -28,6 +28,7 @@ import { documentsRouter } from './routes/documents.js';
 import { skillsRouter } from './routes/skills.js';
 import { fluxSchnellRouter } from './routes/fluxSchnell.js';
 import { fluxDevRouter } from './routes/fluxDev.js';
+import { hfSpacesRouter } from './routes/hfSpaces.js';
 import { integrationsRouter } from './routes/integrations.js';
 import { automationRouter } from './routes/automation.js';
 import { startAutomationScheduler } from './automationScheduler.js';
@@ -3883,6 +3884,7 @@ async function startServer() {
   app.use(telegramRouter);
   app.use(fluxSchnellRouter);
   app.use(fluxDevRouter);
+  app.use(hfSpacesRouter);
   app.use(integrationsRouter);
   app.use(automationRouter);
 

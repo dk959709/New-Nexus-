@@ -990,10 +990,9 @@ export function AIProvidersSettings() {
 
     const isNoKeyRequired =
       isSdk ||
-      editingImageProvider.url?.toLowerCase().includes('flux-schnell') ||
-      editingImageProvider.name?.toLowerCase().includes('flux.1-schnell') ||
-      editingImageProvider.url?.toLowerCase().includes('flux-dev') ||
-      editingImageProvider.name?.toLowerCase().includes('flux.1-dev');
+      /flux-schnell|flux\.1-schnell|flux-dev|flux\.1-dev|z-image-turbo|flux2-klein-4b|flux\.2 klein|ltx-video-distilled|ltx video distilled/i.test(
+        `${editingImageProvider.url || ''} ${editingImageProvider.name || ''}`
+      );
 
     const finalKeys: AIKeyItem[] = isNoKeyRequired
       ? cleanedKeys
@@ -3818,6 +3817,63 @@ export function AIProvidersSettings() {
                 onClick={() => {
                   setEditingImageProvider({
                     ...editingImageProvider,
+                    name: 'Z-Image-Turbo (ZeroGPU)',
+                    url: '/api/image/z-image-turbo',
+                    requestType: 'post',
+                    model: 'Tongyi-MAI/Z-Image-Turbo',
+                    customHeaderName: '',
+                    requestBodyTemplate: '{\n  "prompt": "{prompt}",\n  "width": {width},\n  "height": {height}\n}',
+                    keys: [],
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '5px', borderColor: 'rgba(250,204,21,0.35)', color: '#fde047' }}
+              >
+                ⚡ Z-Image-Turbo (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingImageProvider({
+                    ...editingImageProvider,
+                    name: 'FLUX.2 Klein 4B (ZeroGPU)',
+                    url: '/api/image/flux2-klein-4b',
+                    requestType: 'post',
+                    model: 'black-forest-labs/FLUX.2-klein-4B',
+                    customHeaderName: '',
+                    requestBodyTemplate: '{\n  "prompt": "{prompt}",\n  "width": {width},\n  "height": {height}\n}',
+                    keys: [],
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '5px', borderColor: 'rgba(56,189,248,0.35)', color: '#38bdf8' }}
+              >
+                ⚡ FLUX.2 Klein 4B (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingImageProvider({
+                    ...editingImageProvider,
+                    name: 'LTX Video Distilled (ZeroGPU)',
+                    url: '/api/image/ltx-video-distilled',
+                    requestType: 'post',
+                    model: 'Lightricks/ltx-video-distilled',
+                    customHeaderName: '',
+                    requestBodyTemplate: '{\n  "prompt": "{prompt}",\n  "width": {width},\n  "height": {height}\n}',
+                    keys: [],
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '5px', borderColor: 'rgba(244,114,182,0.35)', color: '#f472b6' }}
+              >
+                🎬 LTX Video Distilled (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingImageProvider({
+                    ...editingImageProvider,
                     name: 'Pixazo AI',
                     url: 'https://gateway.pixazo.ai/flux-1-schnell/v1/getData',
                     requestType: 'post',
@@ -4388,7 +4444,24 @@ export function AIProvidersSettings() {
                       ⚠️ <strong>Action Required:</strong> Please replace <code>YOUR_ACCOUNT_ID</code> in the API URL with your actual Cloudflare account ID before saving. Enter your Cloudflare API Token in the Bearer token API key field below.
                     </div>
                   )}
-                  {(editingImageProvider.url?.toLowerCase().includes('flux-dev') || editingImageProvider.name?.toLowerCase().includes('flux.1-dev')) ? (
+                  {/z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(editingImageProvider.url || '') ? (
+                    <div
+                      style={{
+                        marginTop: '8px',
+                        padding: '10px 12px',
+                        borderRadius: '8px',
+                        background: 'rgba(250,204,21,0.10)',
+                        border: '1px solid rgba(250,204,21,0.35)',
+                        color: '#fde68a',
+                        fontSize: '12px',
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      <div>
+                        ⚡ <strong>Hugging Face Spaces ZeroGPU:</strong> Uses the shared, renewing ZeroGPU daily allowance on <code>{editingImageProvider.model || 'Hugging Face Space'}</code> (not HF Inference Providers credits). Optional: add your Hugging Face token (<code>hf_...</code>) in API Keys for higher queue allowance.
+                      </div>
+                    </div>
+                  ) : (editingImageProvider.url?.toLowerCase().includes('flux-dev') || editingImageProvider.name?.toLowerCase().includes('flux.1-dev')) ? (
                     <div
                       style={{
                         marginTop: '8px',
@@ -5032,10 +5105,9 @@ export function AIProvidersSettings() {
                               : editingImageProvider?.name?.toLowerCase().includes('cloudflare') ||
                                 editingImageProvider?.url?.toLowerCase().includes('cloudflare')
                               ? 'Cloudflare API Token'
-                              : editingImageProvider?.name?.toLowerCase().includes('flux.1-schnell') ||
-                                editingImageProvider?.url?.toLowerCase().includes('flux-schnell') ||
-                                editingImageProvider?.name?.toLowerCase().includes('flux.1-dev') ||
-                                editingImageProvider?.url?.toLowerCase().includes('flux-dev')
+                              : /flux-schnell|flux\.1-schnell|flux-dev|flux\.1-dev|z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(
+                                  `${editingImageProvider?.url || ''} ${editingImageProvider?.name || ''}`
+                                )
                               ? 'Hugging Face Token'
                               : 'API Key'
                             : `Key ${index + 1}`
@@ -5103,10 +5175,9 @@ export function AIProvidersSettings() {
                                   editingImageProvider?.name?.toLowerCase().includes('pixazo') ||
                                   editingImageProvider?.customHeaderName?.includes('Ocp-Apim')
                                 ? 'Pixazo API Key (Ocp-Apim-Subscription-Key)'
-                                : editingImageProvider?.name?.toLowerCase().includes('flux.1-schnell') ||
-                                  editingImageProvider?.url?.toLowerCase().includes('flux-schnell') ||
-                                  editingImageProvider?.name?.toLowerCase().includes('flux.1-dev') ||
-                                  editingImageProvider?.url?.toLowerCase().includes('flux-dev')
+                                : /flux-schnell|flux\.1-schnell|flux-dev|flux\.1-dev|z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(
+                                    `${editingImageProvider?.url || ''} ${editingImageProvider?.name || ''}`
+                                  )
                                 ? 'hf_...'
                                 : editingImageProvider?.requestType === 'post'
                                 ? (editingImageProvider?.customHeaderName ? `${editingImageProvider.customHeaderName} value` : 'Bearer API Key / Token')
