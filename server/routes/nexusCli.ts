@@ -8,6 +8,47 @@ export const nexusCliRouter = Router();
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const PROVIDERS_FILE = path.join(DATA_DIR, 'cli-providers.json');
 const TOKENS_FILE = path.join(DATA_DIR, 'cli-tokens.json');
+const GALLERY_FILE = path.join(DATA_DIR, 'cli-gallery.json');
+const ACTIVITY_FILE = path.join(DATA_DIR, 'cli-activity.json');
+
+interface SyncedGalleryItem {
+  id: string;
+  url: string;
+  imageData: string;
+  prompt: string;
+  providerName: string;
+  model: string;
+  width: number;
+  height: number;
+  seed: number;
+  timestamp: number;
+  source?: string;
+}
+
+interface SyncedActivityItem {
+  id: string;
+  type: 'chat' | 'jarvis' | 'search';
+  prompt: string;
+  response: unknown;
+  timestamp: number;
+}
+
+function readJsonArray<T>(filePath: string): T[] {
+  try {
+    if (!fs.existsSync(filePath)) return [];
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function appendJsonArray<T>(filePath: string, item: T, maxItems: number): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const existing = readJsonArray<T>(filePath);
+  const next = [item, ...existing].slice(0, maxItems);
+  fs.writeFileSync(filePath, JSON.stringify(next, null, 2), 'utf8');
+}
 
 interface StoredKey {
   key?: string;
@@ -212,6 +253,17 @@ nexusCliRouter.delete('/api/cli/tokens/:id', requireAdminPin, (req: Request, res
   return res.json({ ok: true, revokedId: id });
 });
 
+// --- Public Browser Sync Endpoints (read-only, no secrets) ---
+nexusCliRouter.get('/api/sync/gallery', (_req: Request, res: Response) => {
+  const items = readJsonArray<SyncedGalleryItem>(GALLERY_FILE);
+  return res.json({ ok: true, items });
+});
+
+nexusCliRouter.get('/api/sync/activity', (_req: Request, res: Response) => {
+  const items = readJsonArray<SyncedActivityItem>(ACTIVITY_FILE);
+  return res.json({ ok: true, items });
+});
+
 // --- Protected CLI / MCP Endpoints ---
 nexusCliRouter.use('/api/cli', requireCliToken);
 
@@ -309,7 +361,27 @@ nexusCliRouter.post('/api/cli/generate', async (req: Request, res: Response) => 
       }),
       signal: AbortSignal.timeout(150_000),
     });
-    const data = await upstream.json();
+    const data = (await upstream.json()) as Record<string, unknown>;
+    const mediaUrl = String(data?.dataUrl || data?.image || '');
+    if (upstream.ok && mediaUrl.startsWith('data:')) {
+      appendJsonArray<SyncedGalleryItem>(
+        GALLERY_FILE,
+        {
+          id: `mcp_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          url: mediaUrl,
+          imageData: mediaUrl,
+          prompt,
+          providerName: `${model} (Nexus MCP)`,
+          model,
+          width: body.width || 1024,
+          height: body.height || 1024,
+          seed: Math.floor(Math.random() * 900000) + 100000,
+          timestamp: Date.now(),
+          source: 'nexus-mcp',
+        },
+        20,
+      );
+    }
     return res.status(upstream.status).json(data);
   } catch (err: unknown) {
     return res.status(502).json({
@@ -333,6 +405,13 @@ nexusCliRouter.post('/api/cli/search', async (req: Request, res: Response) => {
       signal: AbortSignal.timeout(30_000),
     });
     const data = await upstream.json();
+    if (upstream.ok) {
+      appendJsonArray<SyncedActivityItem>(
+        ACTIVITY_FILE,
+        { id: `mcp_search_${Date.now()}`, type: 'search', prompt: query, response: data, timestamp: Date.now() },
+        30,
+      );
+    }
     return res.status(upstream.status).json(data);
   } catch (err: unknown) {
     return res.status(502).json({ ok: false, error: String((err as Error)?.message || err) });
@@ -358,6 +437,40 @@ nexusCliRouter.post('/api/cli/chat', async (req: Request, res: Response) => {
       signal: AbortSignal.timeout(60_000),
     });
     const data = await upstream.json();
+    if (upstream.ok) {
+      appendJsonArray<SyncedActivityItem>(
+        ACTIVITY_FILE,
+        { id: `mcp_chat_${Date.now()}`, type: 'chat', prompt, response: data, timestamp: Date.now() },
+        30,
+      );
+    }
+    return res.status(upstream.status).json(data);
+  } catch (err: unknown) {
+    return res.status(502).json({ ok: false, error: String((err as Error)?.message || err) });
+  }
+});
+
+nexusCliRouter.post('/api/cli/jarvis', async (req: Request, res: Response) => {
+  const body = (req.body || {}) as { query?: string; prompt?: string };
+  const query = (body.query || body.prompt || '').trim();
+  if (!query) {
+    return res.status(400).json({ ok: false, error: 'query is required' });
+  }
+  try {
+    const upstream = await fetch(`${getLocalBaseUrl()}/api/ai/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, prompt: query }),
+      signal: AbortSignal.timeout(60_000),
+    });
+    const data = await upstream.json();
+    if (upstream.ok) {
+      appendJsonArray<SyncedActivityItem>(
+        ACTIVITY_FILE,
+        { id: `mcp_jarvis_${Date.now()}`, type: 'jarvis', prompt: query, response: data, timestamp: Date.now() },
+        30,
+      );
+    }
     return res.status(upstream.status).json(data);
   } catch (err: unknown) {
     return res.status(502).json({ ok: false, error: String((err as Error)?.message || err) });

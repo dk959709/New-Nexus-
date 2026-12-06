@@ -79,6 +79,15 @@ TOOLS = [
             "required": ["prompt"],
         },
     },
+    {
+        "name": "nexus_jarvis",
+        "description": "Ask JARVIS / Nexus AI Answer engine (/api/cli/jarvis) and log to synced activity.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"query": {"type": "string"}},
+            "required": ["query"],
+        },
+    },
 ]
 
 
@@ -155,6 +164,10 @@ def handle_tool_call(name: str, args: dict) -> str:
             {"prompt": args["prompt"], "systemPrompt": args.get("system_prompt", "")},
             timeout=65,
         )
+        return json.dumps(res, indent=2)
+
+    if name == "nexus_jarvis":
+        res = api_request("POST", "/api/cli/jarvis", {"query": args["query"]}, timeout=65)
         return json.dumps(res, indent=2)
 
     raise ValueError(f"Unknown tool: {name}")

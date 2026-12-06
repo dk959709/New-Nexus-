@@ -1303,14 +1303,36 @@ export function ImageStudio() {
   useEffect(() => {
     let isMounted = true;
     const loadStoredHistory = async () => {
+      let merged: GeneratedImageItem[] = [];
       try {
         const stored = await getStoredGeneratedImages();
-        if (isMounted && stored && stored.length > 0) {
-          setHistory(stored);
-          setCurrentImage((prev) => prev || stored[0]);
-        }
+        merged = Array.isArray(stored) ? [...stored] : [];
       } catch (err) {
         console.warn('[ImageStudio] Failed to load image history from IndexedDB:', err);
+      }
+
+      try {
+        const syncRes = await fetch('/api/sync/gallery');
+        if (syncRes.ok) {
+          const syncJson = (await syncRes.json()) as { items?: GeneratedImageItem[] };
+          const existingIds = new Set(merged.map((m) => m.id));
+          const incoming = Array.isArray(syncJson?.items) ? syncJson.items : [];
+          for (const item of incoming) {
+            if (item?.id && item?.url && !existingIds.has(item.id)) {
+              await saveGeneratedImageToIndexedDb(item);
+              merged.unshift(item);
+              existingIds.add(item.id);
+            }
+          }
+        }
+      } catch {
+        // Ignore server sync failure when offline
+      }
+
+      if (isMounted && merged.length > 0) {
+        merged.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+        setHistory(merged);
+        setCurrentImage((prev) => prev || merged[0]);
       }
     };
     loadStoredHistory();
