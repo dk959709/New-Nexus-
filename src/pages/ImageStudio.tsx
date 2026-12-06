@@ -1312,8 +1312,13 @@ export function ImageStudio() {
       }
 
       try {
-        const syncRes = await fetch('/api/sync/gallery');
-        if (syncRes.ok) {
+        const syncToken = (localStorage.getItem('nexus_cli_sync_token') || '').trim();
+        const syncRes = syncToken
+          ? await fetch('/api/sync/gallery', {
+              headers: { Authorization: `Bearer ${syncToken}` },
+            })
+          : null;
+        if (syncRes && syncRes.ok) {
           const syncJson = (await syncRes.json()) as { items?: GeneratedImageItem[] };
           const existingIds = new Set(merged.map((m) => m.id));
           const incoming = Array.isArray(syncJson?.items) ? syncJson.items : [];

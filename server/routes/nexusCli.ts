@@ -253,7 +253,10 @@ nexusCliRouter.delete('/api/cli/tokens/:id', requireAdminPin, (req: Request, res
   return res.json({ ok: true, revokedId: id });
 });
 
-// --- Public Browser Sync Endpoints (read-only, no secrets) ---
+// --- Protected CLI / MCP & Browser Sync Endpoints ---
+nexusCliRouter.use('/api/cli', requireCliToken);
+nexusCliRouter.use('/api/sync', requireCliToken);
+
 nexusCliRouter.get('/api/sync/gallery', (_req: Request, res: Response) => {
   const items = readJsonArray<SyncedGalleryItem>(GALLERY_FILE);
   return res.json({ ok: true, items });
@@ -263,9 +266,6 @@ nexusCliRouter.get('/api/sync/activity', (_req: Request, res: Response) => {
   const items = readJsonArray<SyncedActivityItem>(ACTIVITY_FILE);
   return res.json({ ok: true, items });
 });
-
-// --- Protected CLI / MCP Endpoints ---
-nexusCliRouter.use('/api/cli', requireCliToken);
 
 nexusCliRouter.get('/api/cli/status', (_req: Request, res: Response) => {
   const store = readStoredProviders();

@@ -20,6 +20,8 @@ export function CliTokensPanel() {
   const [newRawToken, setNewRawToken] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<'token' | 'mcp' | null>(null);
+  const [browserSyncToken, setBrowserSyncToken] = useState<string>(() => localStorage.getItem('nexus_cli_sync_token') || '');
+  const [syncSaved, setSyncSaved] = useState(false);
 
   const buildHeaders = useCallback((): Record<string, string> => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -80,6 +82,10 @@ export function CliTokensPanel() {
         return;
       }
       setNewRawToken(data.token || null);
+      if (data.token) {
+        localStorage.setItem('nexus_cli_sync_token', data.token);
+        setBrowserSyncToken(data.token);
+      }
       if (data.entry) {
         setTokens((prev) => [data.entry, ...prev]);
       } else {
@@ -294,6 +300,53 @@ export function CliTokensPanel() {
           </div>
         </div>
       )}
+
+      <div
+        style={{
+          padding: '10px 12px',
+          borderRadius: '8px',
+          background: 'rgba(10,14,24,0.55)',
+          border: '1px solid var(--line)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px',
+        }}
+      >
+        <div style={{ fontSize: '12px', fontWeight: 600, color: '#cbd5e1' }}>
+          Browser Gallery Sync Token (Private to this browser)
+        </div>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <input
+            type="password"
+            placeholder="Paste nxcli_... token to sync MCP images into this browser"
+            value={browserSyncToken}
+            onChange={(e) => setBrowserSyncToken(e.target.value)}
+            style={{
+              flex: '1 1 200px',
+              padding: '7px 10px',
+              borderRadius: '6px',
+              border: '1px solid var(--line)',
+              background: 'rgba(10,14,24,0.8)',
+              color: '#e2e8f0',
+              fontSize: '12px',
+            }}
+          />
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => {
+              const trimmed = browserSyncToken.trim();
+              if (trimmed) localStorage.setItem('nexus_cli_sync_token', trimmed);
+              else localStorage.removeItem('nexus_cli_sync_token');
+              setSyncSaved(true);
+              setTimeout(() => setSyncSaved(false), 2000);
+            }}
+            style={{ fontSize: '12px', padding: '7px 12px' }}
+          >
+            {syncSaved ? 'Saved' : 'Save Sync Token'}
+          </button>
+        </div>
+      </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
         {tokens.length === 0 ? (
