@@ -105,20 +105,49 @@ export function AIProvidersSettings() {
   } | null>(null);
   const providersFileInputRef = useRef<HTMLInputElement>(null);
 
+  // Auto-sync providers to /api/cli/providers when Browser Sync Token is set
+  const syncProvidersToCliServer = (
+    textState: AIProvidersState,
+    imageState: ImageProvidersState,
+    voiceState: VoiceProvidersState,
+  ) => {
+    try {
+      const token = (localStorage.getItem('nexus_cli_sync_token') || '').trim();
+      if (!token) return;
+      void fetch('/api/cli/providers', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          textProviders: textState.providers,
+          imageProviders: imageState.providers,
+          voiceProviders: voiceState.providers,
+        }),
+      }).catch(() => {});
+    } catch {
+      // Ignore background sync errors
+    }
+  };
+
   // Sync state to storage
   const updateProvidersState = (newState: AIProvidersState) => {
     setProvidersState(newState);
     storage.saveAIProvidersState(newState);
+    syncProvidersToCliServer(newState, imageProvidersState, voiceProvidersState);
   };
 
   const updateImageProvidersState = (newState: ImageProvidersState) => {
     setImageProvidersState(newState);
     storage.saveImageProvidersState(newState);
+    syncProvidersToCliServer(providersState, newState, voiceProvidersState);
   };
 
   const updateVoiceProvidersState = (newState: VoiceProvidersState) => {
     setVoiceProvidersState(newState);
     storage.saveVoiceProvidersState(newState);
+    syncProvidersToCliServer(providersState, imageProvidersState, newState);
   };
 
   // Download full providers backup into a single JSON file
