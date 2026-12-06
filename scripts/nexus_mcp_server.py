@@ -80,6 +80,18 @@ TOOLS = [
         },
     },
     {
+        "name": "nexus_settings",
+        "description": "Get or update AI Assistant toggles (webSearch, commander, tutor, scholar, coder, etc.) via /api/cli/settings.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["get", "set"], "default": "get"},
+                "settings": {"type": "object", "description": "Toggle key-value pairs when action=set"},
+            },
+            "required": [],
+        },
+    },
+    {
         "name": "nexus_jarvis",
         "description": "Ask JARVIS / Nexus AI Answer engine (/api/cli/jarvis) and log to synced activity.",
         "inputSchema": {
@@ -164,6 +176,13 @@ def handle_tool_call(name: str, args: dict) -> str:
             {"prompt": args["prompt"], "systemPrompt": args.get("system_prompt", "")},
             timeout=65,
         )
+        return json.dumps(res, indent=2)
+
+    if name == "nexus_settings":
+        if args.get("action") == "set":
+            res = api_request("POST", "/api/cli/settings", args.get("settings") or {}, timeout=20)
+        else:
+            res = api_request("GET", "/api/cli/settings", timeout=20)
         return json.dumps(res, indent=2)
 
     if name == "nexus_jarvis":

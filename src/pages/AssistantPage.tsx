@@ -2189,6 +2189,108 @@ export function AssistantPage() {
   const [autoSpeakEnabled, setAutoSpeakEnabled] = useState<boolean>(() => storage.getAssistantAudioAutoSpeak());
   const [autoSpeakEngine, setAutoSpeakEngine] = useState<'edge' | 'browser'>(() => storage.getAssistantAudioEngine());
   const autoSpeakEnabledRef = useRef<boolean>(autoSpeakEnabled);
+
+  // Two-way sync for AI Assistant toggles with /api/sync/settings when nexus_cli_sync_token is set
+  const cliSettingsLoadedRef = useRef<boolean>(false);
+  useEffect(() => {
+    const token = (localStorage.getItem('nexus_cli_sync_token') || '').trim();
+    if (!token) {
+      cliSettingsLoadedRef.current = true;
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/sync/settings', { headers: { Authorization: `Bearer ${token}` } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { settings?: Record<string, unknown> } | null) => {
+        if (cancelled || !data?.settings) return;
+        const s = data.settings;
+        if (typeof s.webSearch === 'boolean') setWebSearchEnabled(s.webSearch);
+        if (typeof s.webSearchExtended === 'boolean') setWebSearchExtendedEnabled(s.webSearchExtended);
+        if (typeof s.imageGen === 'boolean') setImageGenEnabled(s.imageGen);
+        if (typeof s.imageEnhance === 'boolean') setImageEnhanceEnabled(s.imageEnhance);
+        if (typeof s.autoSpeak === 'boolean') setAutoSpeakEnabled(s.autoSpeak);
+        if (typeof s.multiChat === 'boolean') setMultiChatEnabled(s.multiChat);
+        if (typeof s.architect === 'boolean') setArchitectEnabled(s.architect);
+        if (typeof s.dataAnalysis === 'boolean') setDataAnalysisEnabled(s.dataAnalysis);
+        if (typeof s.coder === 'boolean') setCoderEnabled(s.coder);
+        if (typeof s.webFetcher === 'boolean') setWebFetcherEnabled(s.webFetcher);
+        if (typeof s.wikimedia === 'boolean') setWikimediaEnabled(s.wikimedia);
+        if (typeof s.scholar === 'boolean') setScholarEnabled(s.scholar);
+        if (typeof s.tutor === 'boolean') setTutorEnabled(s.tutor);
+        if (typeof s.interview === 'boolean') setInterviewEnabled(s.interview);
+        if (typeof s.automation === 'boolean') setAutomationEnabled(s.automation);
+        if (typeof s.newAgent === 'boolean') setNewAgentEnabled(s.newAgent);
+        if (typeof s.swarmLive === 'boolean') setSwarmLiveEnabled(s.swarmLive);
+        if (typeof s.commander === 'boolean') setCommanderEnabled(s.commander);
+        if (typeof s.voiceAi === 'boolean') setVoiceAiEnabled(s.voiceAi);
+      })
+      .catch(() => {})
+      .finally(() => {
+        cliSettingsLoadedRef.current = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!cliSettingsLoadedRef.current) return;
+    const token = (localStorage.getItem('nexus_cli_sync_token') || '').trim();
+    if (!token) return;
+    const timer = setTimeout(() => {
+      void fetch('/api/sync/settings', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          webSearch: webSearchEnabled,
+          webSearchExtended: webSearchExtendedEnabled,
+          imageGen: imageGenEnabled,
+          imageEnhance: imageEnhanceEnabled,
+          autoSpeak: autoSpeakEnabled,
+          multiChat: multiChatEnabled,
+          architect: architectEnabled,
+          dataAnalysis: dataAnalysisEnabled,
+          coder: coderEnabled,
+          webFetcher: webFetcherEnabled,
+          wikimedia: wikimediaEnabled,
+          scholar: scholarEnabled,
+          tutor: tutorEnabled,
+          interview: interviewEnabled,
+          automation: automationEnabled,
+          newAgent: newAgentEnabled,
+          swarmLive: swarmLiveEnabled,
+          commander: commanderEnabled,
+          voiceAi: voiceAiEnabled,
+        }),
+      }).catch(() => {});
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [
+    webSearchEnabled,
+    webSearchExtendedEnabled,
+    imageGenEnabled,
+    imageEnhanceEnabled,
+    autoSpeakEnabled,
+    multiChatEnabled,
+    architectEnabled,
+    dataAnalysisEnabled,
+    coderEnabled,
+    webFetcherEnabled,
+    wikimediaEnabled,
+    scholarEnabled,
+    tutorEnabled,
+    interviewEnabled,
+    automationEnabled,
+    newAgentEnabled,
+    swarmLiveEnabled,
+    commanderEnabled,
+    voiceAiEnabled,
+  ]);
+
+
   const autoSpeakEngineRef = useRef<'edge' | 'browser'>(autoSpeakEngine);
 
   useEffect(() => {

@@ -10,6 +10,7 @@ const PROVIDERS_FILE = path.join(DATA_DIR, 'cli-providers.json');
 const TOKENS_FILE = path.join(DATA_DIR, 'cli-tokens.json');
 const GALLERY_FILE = path.join(DATA_DIR, 'cli-gallery.json');
 const ACTIVITY_FILE = path.join(DATA_DIR, 'cli-activity.json');
+const SETTINGS_FILE = path.join(DATA_DIR, 'cli-settings.json');
 
 interface SyncedGalleryItem {
   id: string;
@@ -272,6 +273,43 @@ nexusCliRouter.get('/api/sync/activity', (_req: Request, res: Response) => {
   return res.json({ ok: true, items });
 });
 
+function readCliSettings(): Record<string, unknown> {
+  try {
+    if (!fs.existsSync(SETTINGS_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeCliSettings(next: Record<string, unknown>): Record<string, unknown> {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const merged = { ...readCliSettings(), ...next, updatedAt: new Date().toISOString() };
+  fs.writeFileSync(SETTINGS_FILE, JSON.stringify(merged, null, 2), 'utf8');
+  return merged;
+}
+
+nexusCliRouter.get('/api/sync/settings', (_req: Request, res: Response) => {
+  return res.json({ ok: true, settings: readCliSettings() });
+});
+
+nexusCliRouter.post('/api/sync/settings', (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const settings = (body.settings && typeof body.settings === 'object' ? body.settings : body) as Record<string, unknown>;
+  return res.json({ ok: true, settings: writeCliSettings(settings) });
+});
+
+nexusCliRouter.get('/api/cli/settings', (_req: Request, res: Response) => {
+  return res.json({ ok: true, settings: readCliSettings() });
+});
+
+nexusCliRouter.post('/api/cli/settings', (req: Request, res: Response) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const settings = (body.settings && typeof body.settings === 'object' ? body.settings : body) as Record<string, unknown>;
+  return res.json({ ok: true, settings: writeCliSettings(settings) });
+});
+
 nexusCliRouter.get('/api/cli/status', (_req: Request, res: Response) => {
   const store = readStoredProviders();
   return res.json({
@@ -450,7 +488,7 @@ function pickTextProviderConfig(): Record<string, unknown> | undefined {
 }
 
 nexusCliRouter.post('/api/cli/chat', async (req: Request, res: Response) => {
-  const body = (req.body || {}) as { prompt?: string; systemPrompt?: string };
+  const body = (req.body || {}) as { prompt?: string; systemPrompt?: string; webSearch?: boolean };
   const prompt = (body.prompt || '').trim();
   if (!prompt) {
     return res.status(400).json({ ok: false, error: 'prompt is required' });
@@ -464,6 +502,7 @@ nexusCliRouter.post('/api/cli/chat', async (req: Request, res: Response) => {
         message: prompt,
         ...(body.systemPrompt ? { memory: body.systemPrompt } : {}),
         ...(providerConfig ? { providerConfig } : {}),
+        webSearch: typeof body.webSearch === 'boolean' ? body.webSearch : Boolean(readCliSettings().webSearch),
       }),
       signal: AbortSignal.timeout(60_000),
     });
