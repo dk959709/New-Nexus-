@@ -65,6 +65,11 @@ interface StoredImageProvider {
 }
 
 interface StoredProvidersBundle {
+  activeSelections?: {
+    textProviderId?: string;
+    imageProviderId?: string;
+    voiceProviderId?: string;
+  };
   textProviders?: unknown[];
   imageProviders?: StoredImageProvider[];
   voiceProviders?: unknown[];
@@ -298,6 +303,7 @@ nexusCliRouter.get('/api/cli/providers', (_req: Request, res: Response) => {
 nexusCliRouter.post('/api/cli/providers', (req: Request, res: Response) => {
   const body = (req.body || {}) as StoredProvidersBundle;
   const bundle: StoredProvidersBundle = {
+    activeSelections: body.activeSelections || undefined,
     textProviders: Array.isArray(body.textProviders) ? body.textProviders : [],
     imageProviders: Array.isArray(body.imageProviders) ? body.imageProviders : [],
     voiceProviders: Array.isArray(body.voiceProviders) ? body.voiceProviders : [],
@@ -421,14 +427,22 @@ nexusCliRouter.post('/api/cli/search', async (req: Request, res: Response) => {
 function pickTextProviderConfig(): Record<string, unknown> | undefined {
   const store = readStoredProviders();
   const list = Array.isArray(store.textProviders) ? (store.textProviders as Record<string, unknown>[]) : [];
-  for (const prov of list) {
+  const activeId = store.activeSelections?.textProviderId;
+  const ordered = activeId
+    ? [...list.filter((p) => p.id === activeId), ...list.filter((p) => p.id !== activeId)]
+    : list;
+
+  for (const prov of ordered) {
     const keys = Array.isArray(prov.keys) ? (prov.keys as StoredKey[]) : [];
-    const activeKey = keys.find((k) => (k.key || '').trim() && k.enabled !== false);
-    if (activeKey && prov.url && prov.model) {
+    const usableKeys = keys.filter((k) => (k.key || '').trim() && k.enabled !== false);
+    if (usableKeys.length > 0 && prov.url && prov.model) {
       return {
-        apiUrl: prov.url,
-        apiKey: (activeKey.key || '').trim(),
+        id: prov.id,
+        name: prov.name,
+        url: prov.url,
         model: prov.model,
+        keyStrategy: prov.keyStrategy || 'failover',
+        keys: usableKeys,
       };
     }
   }
