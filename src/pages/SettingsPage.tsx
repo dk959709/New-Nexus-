@@ -20,6 +20,7 @@ import { ApiCatalogSettings } from '@/components/ApiCatalogSettings';
 import { DocumentLibrarySettings } from '@/components/DocumentLibrarySettings';
 import { SkillsSettings } from '@/components/SkillsSettings';
 import { HelpSettings } from '@/components/HelpSettings';
+import { CliTokensPanel } from '@/components/CliTokensPanel';
 import { WallpaperSelector } from '@/components/WallpaperSelector';
 import { api } from '@/services/api';
 import { storage } from '@/lib/storage';
@@ -901,6 +902,7 @@ export function SettingsPage() {
         {/* 🔒 Privacy & Security Category */}
         {activeCategory === 'privacy' && (
           <div className="settings-list">
+            <CliTokensPanel />
             <section
               className="setting-row"
               style={{

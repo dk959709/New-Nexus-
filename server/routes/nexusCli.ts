@@ -7,6 +7,7 @@ export const nexusCliRouter = Router();
 
 const DATA_DIR = path.resolve(process.cwd(), 'server', 'data');
 const PROVIDERS_FILE = path.join(DATA_DIR, 'cli-providers.json');
+const TOKENS_FILE = path.join(DATA_DIR, 'cli-tokens.json');
 
 interface StoredKey {
   key?: string;
@@ -29,9 +30,43 @@ interface StoredProvidersBundle {
   syncedAt?: string;
 }
 
+interface StoredCliToken {
+  id: string;
+  name: string;
+  prefix: string;
+  hash: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 function getLocalBaseUrl(): string {
   const port = process.env.PORT || '3001';
   return `http://127.0.0.1:${port}`;
+}
+
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+}
+
+function safeEqual(aStr: string, bStr: string): boolean {
+  const a = Buffer.from(aStr, 'utf8');
+  const b = Buffer.from(bStr, 'utf8');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function readStoredTokens(): StoredCliToken[] {
+  try {
+    if (!fs.existsSync(TOKENS_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(TOKENS_FILE, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as StoredCliToken[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredTokens(tokens: StoredCliToken[]): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(TOKENS_FILE, JSON.stringify(tokens, null, 2), 'utf8');
 }
 
 function readStoredProviders(): StoredProvidersBundle {
@@ -48,12 +83,30 @@ function writeStoredProviders(bundle: StoredProvidersBundle): void {
   fs.writeFileSync(PROVIDERS_FILE, JSON.stringify(bundle, null, 2), 'utf8');
 }
 
+function requireAdminPin(req: Request, res: Response, next: NextFunction) {
+  const expectedPin = (process.env.NEXUS_ADMIN_PIN || '').trim();
+  if (!expectedPin) {
+    return next();
+  }
+  const provided = String(req.headers['x-nexus-admin-pin'] || '').trim();
+  if (!provided || !safeEqual(provided, expectedPin)) {
+    return res.status(401).json({
+      ok: false,
+      adminPinRequired: true,
+      error: 'Invalid or missing NEXUS_ADMIN_PIN',
+    });
+  }
+  return next();
+}
+
 function requireCliToken(req: Request, res: Response, next: NextFunction) {
-  const expected = (process.env.NEXUS_CLI_TOKEN || '').trim();
-  if (!expected) {
+  const envToken = (process.env.NEXUS_CLI_TOKEN || '').trim();
+  const tokens = readStoredTokens();
+
+  if (!envToken && tokens.length === 0) {
     return res.status(503).json({
       ok: false,
-      error: 'NEXUS_CLI_TOKEN is not configured on this server. Set NEXUS_CLI_TOKEN in your Render/server environment variables.',
+      error: 'No CLI token configured. Generate one in Settings -> Privacy & Security or set NEXUS_CLI_TOKEN.',
     });
   }
 
@@ -66,13 +119,19 @@ function requireCliToken(req: Request, res: Response, next: NextFunction) {
     return res.status(401).json({ ok: false, error: 'Missing Authorization Bearer token' });
   }
 
-  const a = Buffer.from(provided, 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
-    return res.status(401).json({ ok: false, error: 'Invalid NEXUS_CLI_TOKEN' });
+  if (envToken && safeEqual(provided, envToken)) {
+    return next();
   }
 
-  return next();
+  const providedHash = sha256Hex(provided);
+  const matchedIndex = tokens.findIndex((t) => safeEqual(t.hash, providedHash));
+  if (matchedIndex !== -1) {
+    tokens[matchedIndex].lastUsedAt = new Date().toISOString();
+    writeStoredTokens(tokens);
+    return next();
+  }
+
+  return res.status(401).json({ ok: false, error: 'Invalid or revoked CLI token' });
 }
 
 function pickHfTokenFromStore(modelId: string): string {
@@ -96,6 +155,64 @@ function pickHfTokenFromStore(modelId: string): string {
   return (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '').trim();
 }
 
+// --- Token Management (Settings -> Privacy & Security) ---
+nexusCliRouter.get('/api/cli/tokens', requireAdminPin, (_req: Request, res: Response) => {
+  const tokens = readStoredTokens().map(({ id, name, prefix, createdAt, lastUsedAt }) => ({
+    id,
+    name,
+    prefix,
+    createdAt,
+    lastUsedAt,
+  }));
+  return res.json({
+    ok: true,
+    adminPinRequired: Boolean((process.env.NEXUS_ADMIN_PIN || '').trim()),
+    envTokenConfigured: Boolean((process.env.NEXUS_CLI_TOKEN || '').trim()),
+    tokens,
+  });
+});
+
+nexusCliRouter.post('/api/cli/tokens', requireAdminPin, (req: Request, res: Response) => {
+  const body = (req.body || {}) as { name?: string };
+  const name = (body.name || 'Nexus CLI / MCP').trim().slice(0, 60) || 'Nexus CLI / MCP';
+  const rawToken = `nxcli_${crypto.randomBytes(24).toString('hex')}`;
+  const entry: StoredCliToken = {
+    id: crypto.randomUUID(),
+    name,
+    prefix: `${rawToken.slice(0, 12)}...`,
+    hash: sha256Hex(rawToken),
+    createdAt: new Date().toISOString(),
+    lastUsedAt: null,
+  };
+  const tokens = readStoredTokens();
+  tokens.unshift(entry);
+  writeStoredTokens(tokens);
+
+  return res.json({
+    ok: true,
+    token: rawToken,
+    entry: {
+      id: entry.id,
+      name: entry.name,
+      prefix: entry.prefix,
+      createdAt: entry.createdAt,
+      lastUsedAt: entry.lastUsedAt,
+    },
+  });
+});
+
+nexusCliRouter.delete('/api/cli/tokens/:id', requireAdminPin, (req: Request, res: Response) => {
+  const id = String(req.params.id || '').trim();
+  const tokens = readStoredTokens();
+  const next = tokens.filter((t) => t.id !== id);
+  if (next.length === tokens.length) {
+    return res.status(404).json({ ok: false, error: 'Token not found' });
+  }
+  writeStoredTokens(next);
+  return res.json({ ok: true, revokedId: id });
+});
+
+// --- Protected CLI / MCP Endpoints ---
 nexusCliRouter.use('/api/cli', requireCliToken);
 
 nexusCliRouter.get('/api/cli/status', (_req: Request, res: Response) => {
