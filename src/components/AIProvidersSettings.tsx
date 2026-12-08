@@ -1019,7 +1019,7 @@ export function AIProvidersSettings() {
 
     const isNoKeyRequired =
       isSdk ||
-      /flux-schnell|flux\.1-schnell|flux-dev|flux\.1-dev|z-image-turbo|flux2-klein-4b|flux\.2 klein|ltx-video-distilled|ltx video distilled/i.test(
+      /flux-schnell|flux\.1-schnell|flux-dev|flux\.1-dev|z-image-turbo|flux2-klein-4b|flux\.2 klein|ltx-video-distilled|ltx video distilled|aihorde|ai horde/i.test(
         `${editingImageProvider.url || ''} ${editingImageProvider.name || ''}`
       );
 
@@ -3897,6 +3897,40 @@ export function AIProvidersSettings() {
                 style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '5px', borderColor: 'rgba(244,114,182,0.35)', color: '#f472b6' }}
               >
                 🎬 LTX Video Distilled (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingImageProvider({
+                    ...editingImageProvider,
+                    name: 'AI Horde (Free)',
+                    url: 'https://aihorde.net/api/v2/generate/async',
+                    requestType: 'post',
+                    model: 'Deliberate',
+                    customHeaderName: 'apikey',
+                    requestBodyTemplate: '{\n  "prompt": "{prompt}",\n  "width": {width},\n  "height": {height},\n  "steps": 20,\n  "model": "Deliberate"\n}',
+                    keys:
+                      editingImageProvider.keys && editingImageProvider.keys.length > 0
+                        ? editingImageProvider.keys.map((k, idx) => ({
+                            ...k,
+                            label: k.label && !k.label.includes('API Key') && !k.label.includes('Pollinations') && !k.label.includes('Hugging') && !k.label.includes('Cloudflare')
+                              ? k.label
+                              : `AI Horde API Key ${idx + 1}`,
+                          }))
+                        : [
+                            {
+                              id: `aihorde_key_${Date.now()}`,
+                              label: 'AI Horde API Key (0000000000 = anonymous)',
+                              key: '0000000000',
+                              status: 'untested',
+                            },
+                          ],
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '11px', padding: '4px 10px', borderRadius: '5px', borderColor: 'rgba(16,185,129,0.35)', color: '#34d399' }}
+              >
+                🎨 AI Horde (Free)
               </button>
               <button
                 type="button"

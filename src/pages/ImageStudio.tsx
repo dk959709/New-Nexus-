@@ -1672,11 +1672,12 @@ export function ImageStudio() {
           console.groupEnd();
 
           const controller = new AbortController();
-          const postTimeoutMs = /flux-dev|z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(activeProvider.url || '') ? 150000 : 45000;
+          const isAiHorde = /aihorde\.net\/api\/v2\/generate\/async|\/api\/image\/aihorde/i.test(activeProvider.url || '');
+          const postTimeoutMs = /flux-dev|z-image-turbo|flux2-klein-4b|ltx-video-distilled/i.test(activeProvider.url || '') || isAiHorde ? 150000 : 45000;
           const timeoutId = setTimeout(() => controller.abort(), postTimeoutMs);
 
           try {
-            const targetFetchUrl = isCloudflare ? '/api/proxy/cloudflare-image' : activeProvider.url.trim();
+            const targetFetchUrl = isCloudflare ? '/api/proxy/cloudflare-image' : isAiHorde ? '/api/image/aihorde' : activeProvider.url.trim();
             const requestPayload = isCloudflare
               ? {
                   prompt: promptToUse,
@@ -1688,6 +1689,15 @@ export function ImageStudio() {
                   referenceImage: referenceImage || undefined,
                   apiToken: candidate.key,
                   apiKey: candidate.key,
+                }
+              : isAiHorde
+              ? {
+                  prompt: promptToUse,
+                  width: ratio.width,
+                  height: ratio.height,
+                  steps: 20,
+                  model: activeProvider.model || 'Deliberate',
+                  apiKey: candidate.key || '0000000000',
                 }
               : activeProvider.requestBodyTemplate
               ? buildImageRequestBody(

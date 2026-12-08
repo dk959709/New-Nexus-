@@ -27,6 +27,7 @@ import { apiCatalogRouter, getBackendApiKey, getScholarApiConfig, getAllScholarA
 import { documentsRouter } from './routes/documents.js';
 import { skillsRouter } from './routes/skills.js';
 import { fluxSchnellRouter } from './routes/fluxSchnell.js';
+import { aiHordeRouter } from './routes/aiHorde.js';
 import { fluxDevRouter } from './routes/fluxDev.js';
 import { hfSpacesRouter } from './routes/hfSpaces.js';
 import { nexusCliRouter } from './routes/nexusCli.js';
@@ -3884,6 +3885,7 @@ async function startServer() {
   app.use(devicesRouter);
   app.use(telegramRouter);
   app.use(fluxSchnellRouter);
+  app.use(aiHordeRouter);
   app.use(fluxDevRouter);
   app.use(hfSpacesRouter);
   app.use(nexusCliRouter);
