@@ -59,11 +59,16 @@ export async function handleAiHordeGeneration(req: Request, res: Response) {
 
     const apiKey = resolveApiKey(req, body);
     const isAnon = apiKey === ANON_KEY;
-    const width = clampMultipleOf64(body.width, 512);
-    const height = clampMultipleOf64(body.height, 512);
+    let width = clampMultipleOf64(body.width, 512);
+    let height = clampMultipleOf64(body.height, 512);
+    if (isAnon && Math.max(width, height) > 512) {
+      const scale = 512 / Math.max(width, height);
+      width = clampMultipleOf64(width * scale, 512);
+      height = clampMultipleOf64(height * scale, 512);
+    }
     const rawSteps = Number(body.steps);
     const steps = Number.isFinite(rawSteps) && rawSteps > 0
-      ? Math.min(isAnon ? 25 : 50, Math.max(1, Math.round(rawSteps)))
+      ? Math.min(isAnon ? 20 : 50, Math.max(1, Math.round(rawSteps)))
       : 20;
 
     const models = Array.isArray(body.models) && body.models.length > 0
