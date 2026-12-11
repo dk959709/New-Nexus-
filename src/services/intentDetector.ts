@@ -92,6 +92,25 @@ const DATA_ANALYST_REGEX = /\b(bar chart|line chart|pie chart|scatter plot|plot 
 const CODER_REGEX = /(```[\s\S]*```|\b(write|build|create|implement|code|develop|refactor|debug|fix|optimize|convert|scaffold)\s+(?:me\s+)?(?:a|an|the|this)?\s*(?:[\w-]+\s+){0,3}?(code|script|function|component|app|web app|website|landing page|dashboard|game|calculator|api|endpoint|regex|sql query|hook|class|algorithm|typescript|javascript|python|react|html|css|bash|dockerfile)\b|\b(typeerror|referenceerror|syntaxerror|stack trace|npm run|compile error|unit test|jest|vitest|tailwind css|sql query)\b)/i;
 const REALTIME_SEARCH_REGEX = /\b(latest|today|yesterday|tonight|right now|current|currently|breaking|news|headlines|2025|2026|2027|price of|stock price|weather in|score of|who won|release date|announced|trending|live update|exchange rate|compare latest)\b/i;
 
+const UP_TO_DATE_CODING_DOCS_REGEX = new RegExp(
+  [
+    '\\b(?:latest|newest|up[\\s-]?to[\\s-]?date|current|recent|new)\\s+(?:version|release|docs?|documentation|api|apis|sdk|library|libraries|framework|package|packages|syntax|features?|changes?|breaking\\s+changes?|migration)\\b',
+    '\\b(?:official\\s+docs?|documentation\\s+for|api\\s+reference|changelog|release\\s+notes|migration\\s+guide|check\\s+(?:the\\s+)?docs|search\\s+(?:the\\s+)?docs|look\\s+up\\s+(?:the\\s+)?docs)\\b',
+    '\\b(?:next\\.?js\\s*(?:15|16)|react\\s*(?:19|20)|tailwind\\s*v?4|svelte\\s*5|vue\\s*4|angular\\s*(?:19|20)|typescript\\s*(?:5\\.[6-9]|6)|node\\.?js\\s*(?:22|23|24)|python\\s*3\\.1[3-9]|gemini\\s*[234]|openai\\s+responses\\s+api)\\b',
+    '(?=.*\\b(?:2025|2026|2027)\\b)(?=.*\\b(?:docs?|documentation|api|sdk|library|libraries|framework|release|version|package|npm|pip|cargo|syntax|migration)\\b)',
+  ].join('|'),
+  'i',
+);
+
+/**
+ * Returns true only when a coding prompt explicitly asks for up-to-date documentation,
+ * recent library/framework versions, release notes, or current API references.
+ */
+export function needsUpToDateCodingDocs(prompt: string): boolean {
+  if (!prompt || typeof prompt !== 'string') return false;
+  return UP_TO_DATE_CODING_DOCS_REGEX.test(prompt.trim());
+}
+
 /**
  * Deterministic Smart Auto-Router built on detectQueryIntent.
  * Classifies an Assistant prompt and picks the best specialist pipeline.

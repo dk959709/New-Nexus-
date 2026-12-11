@@ -137,6 +137,7 @@ import {
 } from '@/services/commanderEnhanceService';
 import {
   classifyAssistantAutoRoute,
+  needsUpToDateCodingDocs,
   type AutoRouteDecision,
 } from '@/services/intentDetector';
 import { getLibraryDocuments } from '@/services/documentLibraryService';
@@ -1330,31 +1331,30 @@ export function archiveCurrentSession(
     }
   }
 
-  // 2. Safety net: when a save has no matching ID, check the saved chats before creating a new one.
-  // If a saved chat has the same first user message and one conversation is the start of the other
-  // (one has more messages than the other but the earlier messages are the same), treat them as the
-  // same chat and update that one with the longer conversation. Keep its title, renamed title, memory,
-  // provider and model. Do not create a new entry.
-  const prefixMatchIdx = sessions.findIndex((s) => isSameConversationPrefix(s.messages, sanitized));
-  if (prefixMatchIdx !== -1) {
-    const existing = sessions[prefixMatchIdx];
-    const longerMessages =
-      extractConversationMessages(sanitized).length >= extractConversationMessages(existing.messages).length
-        ? sanitized
-        : existing.messages;
-    sessions[prefixMatchIdx] = {
-      ...existing,
-      messages: longerMessages,
-      title: existing.titleEdited ? existing.title : (existing.title || title),
-      titleEdited: existing.titleEdited,
-      smartMemory: existing.smartMemory || memoryToSave,
-      smartMemoryMaxLength: existing.smartMemoryMaxLength || currentMaxLength || memoryLengthToSave,
-      providerId: (existing.providerId && existing.providerId !== 'existing') ? existing.providerId : (currentProviderId || providerToSave),
-      modelId: existing.modelId || currentModelId || modelToSave,
-      updatedAt: now,
-    };
-    saveChatSessions(sessions);
-    return existing.id;
+  // 2. Legacy safety net: ONLY when no explicit existingSessionId was provided, check saved chats before creating a new one.
+  // Never merge a freshly started session (with its own existingSessionId) into an older archived chat just because the first prompt matches.
+  if (!existingSessionId) {
+    const prefixMatchIdx = sessions.findIndex((s) => isSameConversationPrefix(s.messages, sanitized));
+    if (prefixMatchIdx !== -1) {
+      const existing = sessions[prefixMatchIdx];
+      const longerMessages =
+        extractConversationMessages(sanitized).length >= extractConversationMessages(existing.messages).length
+          ? sanitized
+          : existing.messages;
+      sessions[prefixMatchIdx] = {
+        ...existing,
+        messages: longerMessages,
+        title: existing.titleEdited ? existing.title : (existing.title || title),
+        titleEdited: existing.titleEdited,
+        smartMemory: existing.smartMemory || memoryToSave,
+        smartMemoryMaxLength: existing.smartMemoryMaxLength || currentMaxLength || memoryLengthToSave,
+        providerId: (existing.providerId && existing.providerId !== 'existing') ? existing.providerId : (currentProviderId || providerToSave),
+        modelId: existing.modelId || currentModelId || modelToSave,
+        updatedAt: now,
+      };
+      saveChatSessions(sessions);
+      return existing.id;
+    }
   }
 
   // 3. New unique session creation under permanent existingSessionId
@@ -1508,6 +1508,14 @@ function loadMessages(): Message[] {
 
 function loadSmartMemory(): string {
   try {
+    // Only restore session memory when the active working chat actually has prior user turns.
+    // Prevents stale MEMORY_KEY from a previous conversation leaking into a fresh empty chat.
+    const currentMsgs = loadMessages();
+    const hasUserTurns = currentMsgs.some((m) => m.role === 'user' && m.content.trim().length > 0);
+    if (!hasUserTurns) {
+      localStorage.removeItem(MEMORY_KEY);
+      return '';
+    }
     const mem = localStorage.getItem(MEMORY_KEY);
     if (mem !== null && mem !== undefined && mem !== '') return mem;
     const activeId = loadActiveSessionId();
@@ -1547,7 +1555,11 @@ function loadDeepResearchToggle(): boolean {
 
 function buildLocalMemory(messages: Message[], maxLength?: number): string {
   const useful = messages
-    .filter((message) => message.content.trim())
+    .filter(
+      (message) =>
+        message.content.trim() &&
+        !(message.role === 'assistant' && message.content.trim() === welcomeMessage.content.trim()),
+    )
     .slice(-12);
 
   if (!useful.length) return '';
@@ -2157,6 +2169,13 @@ export function AssistantPage() {
   const [savedWorkflows, setSavedWorkflows] = useState<Workflow[]>(() => storage.getWorkflows());
   const [paletteTrigger, setPaletteTrigger] = useState<ActivePaletteTrigger | null>(null);
   const [paletteSelectedIndex, setPaletteSelectedIndex] = useState<number>(0);
+  const paletteButtonInsertRef = useRef<{
+    kind: 'slash' | 'mention';
+    previousInput: string;
+    startIndex: number;
+    addedLeadingSpace: boolean;
+  } | null>(null);
+  const manualMemoryEditedRef = useRef<boolean>(false);
   const [telegramSendState, setTelegramSendState] = useState<
     Record<number, 'idle' | 'sending' | 'sent' | 'error'>
   >({});
@@ -5772,6 +5791,9 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
     if (trigger && (!paletteTrigger || paletteTrigger.kind !== trigger.kind)) {
       refreshPaletteContextData();
     }
+    if (!trigger) {
+      paletteButtonInsertRef.current = null;
+    }
     setPaletteTrigger(trigger);
     setPaletteSelectedIndex(0);
   };
@@ -5854,6 +5876,7 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   const handleSelectPaletteItem = (item: PaletteItem) => {
     if (!paletteTrigger) return;
     playTapSound();
+    paletteButtonInsertRef.current = null;
 
     if (item.kind === 'slash') {
       setPaletteTrigger(null);
@@ -5928,21 +5951,103 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
     });
   };
 
+  const handleDismissPalette = () => {
+    const activeTrigger = paletteTrigger;
+    const btnInsert = paletteButtonInsertRef.current;
+    paletteButtonInsertRef.current = null;
+    setPaletteTrigger(null);
+    setPaletteSelectedIndex(0);
+
+    if (!activeTrigger) return;
+
+    let nextValue = input;
+    let nextCaret = activeTrigger.startIndex;
+
+    if (btnInsert && btnInsert.kind === activeTrigger.kind) {
+      if (
+        activeTrigger.kind === 'slash' &&
+        btnInsert.previousInput.trim().length > 0 &&
+        input === `/${btnInsert.previousInput.trimStart()}`
+      ) {
+        // Restore pre-existing text if "/" button was prepended onto existing input
+        nextValue = btnInsert.previousInput;
+        nextCaret = nextValue.length;
+      } else {
+        const removeStart =
+          btnInsert.addedLeadingSpace &&
+          activeTrigger.startIndex > 0 &&
+          input[activeTrigger.startIndex - 1] === ' '
+            ? activeTrigger.startIndex - 1
+            : activeTrigger.startIndex;
+        nextValue = `${input.slice(0, removeStart)}${input.slice(activeTrigger.endIndex)}`;
+        nextCaret = removeStart;
+      }
+    } else {
+      const token = input.slice(activeTrigger.startIndex, activeTrigger.endIndex);
+      // Remove the bare trailing "/" or "@" trigger character when dismissed without choosing an item
+      if (token === '/' || token === '@') {
+        const removeStart = activeTrigger.startIndex;
+        nextValue = `${input.slice(0, removeStart)}${input.slice(activeTrigger.endIndex)}`;
+        nextCaret = removeStart;
+      } else if (
+        (token.startsWith('/') || token.startsWith('@')) &&
+        input.slice(activeTrigger.endIndex).trim() === ''
+      ) {
+        // If user dismissed without choosing a command/mention, strip the trigger character cleanly
+        const removeStart = activeTrigger.startIndex;
+        nextValue = `${input.slice(0, removeStart)}${input.slice(activeTrigger.startIndex + 1)}`;
+        nextCaret = nextValue.length;
+      }
+    }
+
+    if (nextValue !== input) {
+      setInput(nextValue);
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+          adjustTextareaHeight();
+        }
+      });
+    }
+  };
+
   const handleTriggerPaletteButton = (prefix: '/' | '@') => {
     playTapSound();
+    const targetKind: 'slash' | 'mention' = prefix === '/' ? 'slash' : 'mention';
+    if (paletteTrigger?.kind === targetKind) {
+      handleDismissPalette();
+      return;
+    }
     refreshPaletteContextData();
+    const previousInput = input;
     if (prefix === '/') {
-      const nextVal = input.startsWith('/') ? input : `/${input.trimStart()}`;
+      const alreadyHasSlash = input.startsWith('/');
+      const nextVal = alreadyHasSlash ? input : `/${input.trimStart()}`;
+      paletteButtonInsertRef.current = {
+        kind: 'slash',
+        previousInput,
+        startIndex: 0,
+        addedLeadingSpace: false,
+      };
       setInput(nextVal);
-      setPaletteTrigger(detectPaletteTrigger(nextVal, nextVal.length));
+      setPaletteTrigger(detectPaletteTrigger(nextVal, alreadyHasSlash ? nextVal.length : 1));
       setPaletteSelectedIndex(0);
       requestAnimationFrame(() => {
         textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(nextVal.length, nextVal.length);
+        const caretPos = alreadyHasSlash ? nextVal.length : 1;
+        textareaRef.current?.setSelectionRange(caretPos, caretPos);
       });
     } else {
       const needsSpace = input.length > 0 && !/\s$/.test(input);
+      const startIndex = input.length + (needsSpace ? 1 : 0);
       const nextVal = `${input}${needsSpace ? ' ' : ''}@`;
+      paletteButtonInsertRef.current = {
+        kind: 'mention',
+        previousInput,
+        startIndex,
+        addedLeadingSpace: needsSpace,
+      };
       setInput(nextVal);
       setPaletteTrigger(detectPaletteTrigger(nextVal, nextVal.length));
       setPaletteSelectedIndex(0);
@@ -6329,9 +6434,16 @@ I don't see that on the page.`;
           : undefined,
     };
 
-    const historyForRequest = messages
-      .slice(-RECENT_MESSAGES)
-      .filter((item) => item.content.trim());
+    const conversationOnlyMessages = messages.filter(
+      (item) =>
+        item.content.trim() &&
+        !(item.role === 'assistant' && item.content.trim() === welcomeMessage.content.trim()),
+    );
+    const isFreshChatFirstTurn = !conversationOnlyMessages.some((item) => item.role === 'user');
+    const historyForRequest = isFreshChatFirstTurn
+      ? []
+      : conversationOnlyMessages.slice(-RECENT_MESSAGES);
+    const effectiveSmartMemory = isFreshChatFirstTurn && !manualMemoryEditedRef.current ? '' : smartMemory;
 
     setMessages((current) => [...current, userMessage]);
     setLoading(true);
@@ -6619,7 +6731,7 @@ I don't see that on the page.`;
         const combinedMemories = [
           ...storage.getPermanentMemories(),
           ...storage.getMultiChatMemories(),
-          ...(smartMemory ? [`Short-term context: ${smartMemory}`] : []),
+          ...(effectiveSmartMemory ? [`Short-term context: ${effectiveSmartMemory}`] : []),
         ].filter((m, idx, arr) => m && m.trim().length > 0 && arr.indexOf(m) === idx);
 
         // Convert prior messages to MultiChatMessage history
@@ -7678,7 +7790,7 @@ I don't see that on the page.
         const response = await api.aiChat(
           promptToSend,
           historyForRequest,
-          smartMemory,
+          effectiveSmartMemory,
           sessionProvider,
           false,
           {
@@ -7762,9 +7874,25 @@ I don't see that on the page.
         effectiveMessage = isNewAgentSlash ? groundedBaseMessage : `/newagent ${groundedBaseMessage}`;
         effectiveTool = 'agent';
       } else if (effectiveCoder) {
-        effectiveMessage = /^\/codeonline(?:\s+|$)/i.test(groundedBaseMessage.trim())
-          ? groundedBaseMessage
-          : `/codeonline ${groundedBaseMessage}`;
+        const isAutoRoutedCoder = !coderEnabled && autoRouteDecision?.target === 'coder';
+        const explicitOnlineCoderCmd = /^\/codeonline(?:\s+|$)/i.test(groundedBaseMessage.trim());
+        const explicitOfflineCoderCmd = /^\/code(?:\s+|$)/i.test(groundedBaseMessage.trim());
+        const wantsCoderWebSearch =
+          explicitOnlineCoderCmd ||
+          webSearchEnabled ||
+          parsedMentions.wantsWeb ||
+          needsUpToDateCodingDocs(message) ||
+          (!isAutoRoutedCoder && !explicitOfflineCoderCmd);
+
+        if (wantsCoderWebSearch) {
+          effectiveMessage = explicitOnlineCoderCmd
+            ? groundedBaseMessage
+            : `/codeonline ${groundedBaseMessage.replace(/^\/code\s*/i, '')}`;
+        } else {
+          effectiveMessage = explicitOfflineCoderCmd
+            ? groundedBaseMessage
+            : `/code ${groundedBaseMessage}`;
+        }
         effectiveTool = 'coder';
       } else {
         effectiveTool = effectiveArchitect ? 'architect' : 'dataAnalyst';
@@ -7776,8 +7904,12 @@ I don't see that on the page.
           ? 'Initializing Dynamic Agent pipeline (Planner analyzing domain & formulating 3 specialists)...'
           : effectiveMessage.startsWith('/codeonline')
           ? autoRouteDecision
-            ? 'Auto Router → Coder + Canvas · Formulating technical blueprint...'
+            ? 'Auto Router → Coder + Canvas · Searching latest docs & building code...'
             : 'Initializing Coder agent (Planner & Researcher formulating technical blueprint)...'
+          : effectiveMessage.startsWith('/code')
+          ? autoRouteDecision
+            ? 'Auto Router → Coder + Canvas · Synthesizing code directly (no web search)...'
+            : 'Initializing Coder agent (Planner formulating code blueprint)...'
           : effectiveArchitect && effectiveDataAnalysis
           ? 'Initializing Architect & Data Analysis pipeline...'
           : effectiveArchitect
@@ -7991,7 +8123,7 @@ I don't see that on the page.
           extraSkillBlocks.push(`### Explicit Skill: ${savedSkills[0].name}\n${savedSkills[0].text}`);
         }
       }
-      if (parsedMentions.wantsMemory && (currentPermanentMemories.length > 0 || smartMemory.trim())) {
+      if (parsedMentions.wantsMemory && (currentPermanentMemories.length > 0 || effectiveSmartMemory.trim())) {
         extraSkillBlocks.push(
           'EXPLICIT MEMORY FOCUS: The user explicitly invoked @memory. Prioritize and reference relevant facts from their Permanent Memories and session Smart Memory directly in your answer.',
         );
@@ -8002,7 +8134,7 @@ I don't see that on the page.
       const response = await api.aiChat(
         effectiveTurnMessage,
         historyForRequest,
-        smartMemory,
+        effectiveSmartMemory,
         sessionProvider,
         tutorEnabled || interviewEnabled ? false : isWebSearchForced,
         {
@@ -8087,17 +8219,34 @@ I don't see that on the page.
     setMessages([welcomeMessage]);
     setWebFetcherList([]);
     setWebFetcherOriginalRequest('');
+    setWebFetcherPinnedPage(null);
+    setWebFetcherOriginalPage(null);
+    setAttachedFile(null);
+    setAttachmentError(null);
+    setInput('');
+    setPaletteTrigger(null);
+    setPaletteSelectedIndex(0);
+    paletteButtonInsertRef.current = null;
+    setExpandedSources({});
+    setCustomFollowUpsMap({});
+    setDismissedFollowUpsMap({});
+    setTelegramSendState({});
     setError('');
     setShowClearConfirm(false);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
   };
 
   const resetWorkingChat = () => {
     const newId = generateSessionId();
+    activeSessionIdRef.current = newId;
     setActiveSessionId(newId);
     saveActiveSessionId(newId);
     setActiveProviderId('existing');
     setActiveModelId('');
     setSmartMemoryMaxLength(storage.getSmartMemoryMaxLength());
+    manualMemoryEditedRef.current = false;
     setSmartMemory('');
     setMemoryDraft('');
     setMemoryEditorOpen(false);
@@ -8243,6 +8392,7 @@ I don't see that on the page.
     archiveCurrentSession(messages, smartMemory, activeSessionId, smartMemoryMaxLength, activeProviderId, activeModelId);
 
     // 2. Track the newly active session ID
+    activeSessionIdRef.current = session.id;
     setActiveSessionId(session.id);
     saveActiveSessionId(session.id);
 
@@ -8261,6 +8411,7 @@ I don't see that on the page.
 
     // 5. Load the selected session's separate scratchpad memory
     const sessionMemory = session.smartMemory || '';
+    manualMemoryEditedRef.current = false;
     setSmartMemory(sessionMemory);
     setMemoryDraft(sessionMemory);
     try {
@@ -8280,6 +8431,14 @@ I don't see that on the page.
     setError('');
     setWebFetcherList([]);
     setWebFetcherOriginalRequest('');
+    setWebFetcherPinnedPage(null);
+    setWebFetcherOriginalPage(null);
+    setAttachedFile(null);
+    setAttachmentError(null);
+    setExpandedSources({});
+    setCustomFollowUpsMap({});
+    setDismissedFollowUpsMap({});
+    setTelegramSendState({});
     setSessions(loadChatSessions());
     setHistoryOpen(false);
     setBottomHistoryOpen(false);
@@ -8490,6 +8649,7 @@ I don't see that on the page.
   };
 
   const clearMemory = () => {
+    manualMemoryEditedRef.current = false;
     setSmartMemory('');
     setMemoryDraft('');
     setMemoryEditorOpen(false);
@@ -8502,6 +8662,7 @@ I don't see that on the page.
 
   const saveMemory = () => {
     const cleaned = memoryDraft.trim().slice(-smartMemoryMaxLength);
+    manualMemoryEditedRef.current = Boolean(cleaned);
     setSmartMemory(cleaned);
     setMemoryDraft(cleaned);
     try {
@@ -12120,7 +12281,7 @@ I don't see that on the page.
                   theme={theme}
                   onSelect={handleSelectPaletteItem}
                   onHoverIndex={setPaletteSelectedIndex}
-                  onClose={() => setPaletteTrigger(null)}
+                  onClose={handleDismissPalette}
                 />
               )}
 
@@ -12132,6 +12293,7 @@ I don't see that on the page.
                   const target = e.currentTarget;
                   const nextTrigger = detectPaletteTrigger(target.value, target.selectionStart ?? target.value.length);
                   if (!nextTrigger && paletteTrigger) {
+                    paletteButtonInsertRef.current = null;
                     setPaletteTrigger(null);
                   }
                 }}
@@ -12154,7 +12316,7 @@ I don't see that on the page.
                     }
                     if (e.key === 'Escape') {
                       e.preventDefault();
-                      setPaletteTrigger(null);
+                      handleDismissPalette();
                       return;
                     }
                     if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && paletteItems.length > 0) {

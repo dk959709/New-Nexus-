@@ -2984,7 +2984,8 @@ async function reformulateSearchQueryWithContext(
   providerConfig?: CustomProviderPayload | null,
 ): Promise<{ query: string; reformulated: boolean; reason?: string }> {
   const trimmed = message.trim();
-  if (!trimmed || !history || history.length === 0) {
+  const hasRealUserHistory = Array.isArray(history) && history.some((h) => h.role === 'user' && h.content.trim().length > 0);
+  if (!trimmed || !hasRealUserHistory) {
     return { query: trimmed, reformulated: false };
   }
 
@@ -3563,11 +3564,15 @@ async function processAiChatInternal(
 
   const systemPrompt = systemInstructions.join('\n\n');
 
-  // Strict turn isolation: conversation history contains ONLY clean previous text, never injected raw search blocks
-  const compactHistory = history.slice(-4).map((h) => ({
-    role: h.role,
-    content: h.content.slice(0, 600),
-  }));
+  // Strict turn isolation: conversation history contains ONLY clean previous text, never injected raw search blocks.
+  // On a fresh chat (no prior user turns), omit synthetic greeting-only history so turn 1 starts completely clean.
+  const hasPriorUserTurn = history.some((h) => h.role === 'user' && h.content.trim().length > 0);
+  const compactHistory = hasPriorUserTurn
+    ? history.slice(-4).map((h) => ({
+        role: h.role,
+        content: h.content.slice(0, 600),
+      }))
+    : [];
 
   const userContentForTurn =
     structuredSources.length > 0
