@@ -999,6 +999,92 @@ telegramRouter.post('/api/telegram/disconnect', (_req, res) => {
   return res.json({ data: { success: true } });
 });
 
+telegramRouter.post('/api/telegram/send', async (req, res) => {
+  if (!telegramBotState) {
+    return errorResponse(
+      res,
+      400,
+      'Telegram Bot is not connected. Connect your bot on the Telegram page first.',
+    );
+  }
+
+  const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  const requestedChatId =
+    typeof req.body?.chatId === 'string' || typeof req.body?.chatId === 'number'
+      ? String(req.body.chatId).trim()
+      : '';
+  const targetChatId = requestedChatId || telegramBotState.chatId;
+
+  if (!rawText) {
+    return errorResponse(res, 400, 'Message text is required.');
+  }
+
+  if (!targetChatId) {
+    return errorResponse(
+      res,
+      400,
+      'Default Chat ID is not configured. Set your Chat ID on the Telegram page first.',
+    );
+  }
+
+  try {
+    const header = rawTitle ? `*${rawTitle.replace(/[*_`[\]]/g, '')}*\n\n` : '';
+    const fullText = `${header}${rawText}`;
+    const maxChunkLen = 3900;
+    const chunks: string[] = [];
+
+    if (fullText.length <= maxChunkLen) {
+      chunks.push(fullText);
+    } else {
+      let remaining = fullText;
+      while (remaining.length > 0) {
+        if (remaining.length <= maxChunkLen) {
+          chunks.push(remaining);
+          break;
+        }
+        let splitAt = remaining.lastIndexOf('\n\n', maxChunkLen);
+        if (splitAt < maxChunkLen * 0.5) {
+          splitAt = remaining.lastIndexOf('\n', maxChunkLen);
+        }
+        if (splitAt < maxChunkLen * 0.5) {
+          splitAt = remaining.lastIndexOf(' ', maxChunkLen);
+        }
+        if (splitAt <= 0) {
+          splitAt = maxChunkLen;
+        }
+        chunks.push(remaining.slice(0, splitAt).trim());
+        remaining = remaining.slice(splitAt).trim();
+      }
+    }
+
+    for (const chunk of chunks) {
+      await sendTelegramBotMessage(telegramBotState.token, targetChatId, chunk, false);
+    }
+
+    logTelegramActivity({
+      direction: 'outgoing',
+      type: 'message',
+      sender: 'AI Assistant',
+      chatId: targetChatId,
+      text: rawText.slice(0, 320),
+      status: 'delivered',
+    });
+
+    return res.json({
+      data: {
+        success: true,
+        chunksSent: chunks.length,
+        chatId: targetChatId,
+        botUsername: telegramBotState.botInfo?.username,
+      },
+    });
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : 'Failed to send message to Telegram.';
+    return errorResponse(res, 500, errorMsg);
+  }
+});
+
 telegramRouter.post('/api/telegram/message', async (req, res) => {
   const { message, senderId, senderUsername } = req.body;
   if (!message || typeof message !== 'string') {

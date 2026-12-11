@@ -50,6 +50,8 @@ import {
   Paperclip,
   FileText,
   History,
+  Wand2,
+  Database,
 } from 'lucide-react';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
 import { Link, useNavigate } from 'react-router-dom';
@@ -133,6 +135,26 @@ import {
   enhanceBetaSystemPrompt,
   enhanceSynthesizerSystemPrompt,
 } from '@/services/commanderEnhanceService';
+import {
+  classifyAssistantAutoRoute,
+  type AutoRouteDecision,
+} from '@/services/intentDetector';
+import { getLibraryDocuments } from '@/services/documentLibraryService';
+import {
+  ComposerCommandPalette,
+  detectPaletteTrigger,
+  buildPaletteItems,
+  parsePromptMentions,
+  type ActivePaletteTrigger,
+  type PaletteItem,
+} from '@/components/assistant/ComposerCommandPalette';
+import { DocumentCitationsPanel } from '@/components/assistant/DocumentCitationsPanel';
+import {
+  retrieveDocumentGrounding,
+  sendAssistantMessageToTelegram,
+  runSavedWorkflowForChat,
+  type DocumentCitation,
+} from '@/lib/assistantGrounding';
 import type {
   AISource,
   MultiChatPersonaResponse,
@@ -154,6 +176,8 @@ import type {
   InterviewType,
   InterviewSession,
   AutomationDraft,
+  LibraryDocument,
+  Workflow,
 } from '@/types';
 
 export interface AssistantGeneratedImage {
@@ -222,6 +246,9 @@ type Message = {
   webFetcherArticleRef?: { url: string; question: string };
   webFetcherDomainSearchRef?: { domain: string; topic: string };
   webFetcherCanBackToList?: boolean;
+  autoRouted?: AutoRouteDecision;
+  docCitations?: DocumentCitation[];
+  injectedMentions?: string[];
 };
 
 // Helper: Clean user's message into a concise search topic for Wikimedia Commons
@@ -2074,10 +2101,12 @@ export function AssistantPage() {
       swarmLive: storage.getAssistantSwarmLiveEnabled(),
       commander: storage.getAssistantCommanderEnabled(),
       voiceAi: storage.getAssistantVoiceAiEnabled(),
+      autoRoute: storage.getAssistantAutoRouteEnabled(),
     };
     let foundActive = false;
     const clean = { ...raw };
     const order: Array<keyof typeof raw> = [
+      'autoRoute',
       'architect',
       'dataAnalysis',
       'multiChat',
@@ -2097,7 +2126,8 @@ export function AssistantPage() {
       if (clean[key]) {
         if (foundActive) {
           clean[key] = false;
-          if (key === 'architect') storage.setAssistantArchitectEnabled(false);
+          if (key === 'autoRoute') storage.setAssistantAutoRouteEnabled(false);
+          else if (key === 'architect') storage.setAssistantArchitectEnabled(false);
           else if (key === 'dataAnalysis') storage.setAssistantDataAnalysisEnabled(false);
           else if (key === 'multiChat') storage.setAssistantMultiChatEnabled(false);
           else if (key === 'coder') storage.setAssistantCoderEnabled(false);
@@ -2118,6 +2148,41 @@ export function AssistantPage() {
     }
     return clean;
   })();
+
+  const [autoRouteEnabled, setAutoRouteEnabled] = useState<boolean>(initialSpecialists.autoRoute);
+  const [knowledgeBaseEnabled, setKnowledgeBaseEnabled] = useState<boolean>(() =>
+    storage.getAssistantKnowledgeBaseEnabled(),
+  );
+  const [libraryDocs, setLibraryDocs] = useState<LibraryDocument[]>(() => storage.getDocumentLibrary());
+  const [savedWorkflows, setSavedWorkflows] = useState<Workflow[]>(() => storage.getWorkflows());
+  const [paletteTrigger, setPaletteTrigger] = useState<ActivePaletteTrigger | null>(null);
+  const [paletteSelectedIndex, setPaletteSelectedIndex] = useState<number>(0);
+  const [telegramSendState, setTelegramSendState] = useState<
+    Record<number, 'idle' | 'sending' | 'sent' | 'error'>
+  >({});
+
+  useEffect(() => {
+    let active = true;
+    getLibraryDocuments()
+      .then(({ documents }) => {
+        if (active && Array.isArray(documents)) {
+          setLibraryDocs(documents);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const refreshPaletteContextData = useCallback(() => {
+    setSavedWorkflows(storage.getWorkflows());
+    getLibraryDocuments()
+      .then(({ documents }) => {
+        if (Array.isArray(documents)) setLibraryDocs(documents);
+      })
+      .catch(() => {});
+  }, []);
 
   const [multiChatEnabled, setMultiChatEnabled] = useState<boolean>(initialSpecialists.multiChat);
   const [architectEnabled, setArchitectEnabled] = useState<boolean>(initialSpecialists.architect);
@@ -2223,6 +2288,8 @@ export function AssistantPage() {
         if (typeof s.swarmLive === 'boolean') setSwarmLiveEnabled(s.swarmLive);
         if (typeof s.commander === 'boolean') setCommanderEnabled(s.commander);
         if (typeof s.voiceAi === 'boolean') setVoiceAiEnabled(s.voiceAi);
+        if (typeof s.autoRoute === 'boolean') setAutoRouteEnabled(s.autoRoute);
+        if (typeof s.knowledgeBase === 'boolean') setKnowledgeBaseEnabled(s.knowledgeBase);
       })
       .catch(() => {})
       .finally(() => {
@@ -2264,6 +2331,8 @@ export function AssistantPage() {
           swarmLive: swarmLiveEnabled,
           commander: commanderEnabled,
           voiceAi: voiceAiEnabled,
+          autoRoute: autoRouteEnabled,
+          knowledgeBase: knowledgeBaseEnabled,
         }),
       }).catch(() => {});
     }, 350);
@@ -2288,6 +2357,8 @@ export function AssistantPage() {
     swarmLiveEnabled,
     commanderEnabled,
     voiceAiEnabled,
+    autoRouteEnabled,
+    knowledgeBaseEnabled,
   ]);
 
 
@@ -3400,8 +3471,12 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
 
   // Helper to ensure mutual exclusivity among the Specialist Modes
   const disableOtherSpecialistModes = (
-    except: 'architect' | 'dataAnalysis' | 'multiChat' | 'coder' | 'webFetcher' | 'wikimedia' | 'scholar' | 'tutor' | 'interview' | 'automation' | 'newAgent' | 'swarmLive' | 'commander' | 'voiceAi',
+    except: 'autoRoute' | 'architect' | 'dataAnalysis' | 'multiChat' | 'coder' | 'webFetcher' | 'wikimedia' | 'scholar' | 'tutor' | 'interview' | 'automation' | 'newAgent' | 'swarmLive' | 'commander' | 'voiceAi',
   ) => {
+    if (except !== 'autoRoute') {
+      setAutoRouteEnabled(false);
+      storage.setAssistantAutoRouteEnabled(false);
+    }
     if (except !== 'multiChat') {
       setMultiChatEnabled(false);
       storage.setAssistantMultiChatEnabled(false);
@@ -3462,6 +3537,76 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
       setVoiceAiEnabled(false);
       storage.setAssistantVoiceAiEnabled(false);
       stopVoiceAiAudio();
+    }
+  };
+
+  const toggleAutoRoute = () => {
+    const next = !autoRouteEnabled;
+    if (next) {
+      disableOtherSpecialistModes('autoRoute');
+      setDeepResearchEnabled(false);
+      setImageGenEnabled(false);
+      try {
+        localStorage.setItem(DEEP_RESEARCH_PREF_KEY, 'false');
+        localStorage.setItem(IMAGE_GEN_PREF_KEY, 'false');
+      } catch {
+        // Ignore
+      }
+    }
+    setAutoRouteEnabled(next);
+    storage.setAssistantAutoRouteEnabled(next);
+    triggerSettingsToast(
+      next
+        ? 'Smart Auto Router enabled: each prompt routes to the best specialist automatically'
+        : 'Smart Auto Router disabled',
+    );
+  };
+
+  const toggleKnowledgeBase = () => {
+    const next = !knowledgeBaseEnabled;
+    setKnowledgeBaseEnabled(next);
+    storage.setAssistantKnowledgeBaseEnabled(next);
+    refreshPaletteContextData();
+    const activeCount = libraryDocs.filter((d) => d.enabledForJarvis).length;
+    triggerSettingsToast(
+      next
+        ? activeCount > 0
+          ? `Document Library grounding ON (${activeCount} active doc${activeCount === 1 ? '' : 's'})`
+          : 'Document Library grounding ON (upload docs in Settings → Document Library)'
+        : 'Document Library grounding OFF',
+    );
+  };
+
+  const handleSendMessageToTelegram = async (text: string, index: number) => {
+    const cleaned = stripTierLabels(text).trim();
+    if (!cleaned || telegramSendState[index] === 'sending') return;
+
+    setTelegramSendState((prev) => ({ ...prev, [index]: 'sending' }));
+    try {
+      const result = await sendAssistantMessageToTelegram(cleaned, 'NEXUS AI Assistant');
+      if (result.ok) {
+        setTelegramSendState((prev) => ({ ...prev, [index]: 'sent' }));
+        triggerSettingsToast(
+          result.botUsername
+            ? `Sent to Telegram via @${result.botUsername}`
+            : 'Sent to Telegram successfully',
+        );
+        setTimeout(() => {
+          setTelegramSendState((prev) => ({ ...prev, [index]: 'idle' }));
+        }, 3500);
+      } else {
+        setTelegramSendState((prev) => ({ ...prev, [index]: 'error' }));
+        triggerSettingsToast(result.error || 'Failed to send to Telegram.');
+        setTimeout(() => {
+          setTelegramSendState((prev) => ({ ...prev, [index]: 'idle' }));
+        }, 4500);
+      }
+    } catch {
+      setTelegramSendState((prev) => ({ ...prev, [index]: 'error' }));
+      triggerSettingsToast('Failed to reach Telegram endpoint.');
+      setTimeout(() => {
+        setTelegramSendState((prev) => ({ ...prev, [index]: 'idle' }));
+      }, 4500);
     }
   };
 
@@ -4404,6 +4549,17 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
             : theme === 'fulldark'
             ? 'text-indigo-300 border-indigo-500/40 bg-[#16172e] hover:bg-[#1f2040]'
             : 'text-indigo-300 border-indigo-500/40 bg-indigo-950/50 hover:bg-indigo-900/60',
+      }
+    : autoRouteEnabled
+    ? {
+        name: 'Auto Router',
+        toggle: toggleAutoRoute,
+        color:
+          theme === 'classic'
+            ? 'text-sky-300 border-sky-500/50 bg-sky-950/60 hover:bg-sky-900/70 shadow-[0_0_8px_rgba(56,189,248,0.25)]'
+            : theme === 'fulldark'
+            ? 'text-sky-300 border-sky-500/40 bg-[#10232e] hover:bg-[#163040]'
+            : 'text-sky-300 border-sky-500/40 bg-sky-950/50 hover:bg-sky-900/60',
       }
     : null;
 
@@ -5609,8 +5765,192 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setInput(e.target.value);
+    const nextVal = e.target.value;
+    setInput(nextVal);
     adjustTextareaHeight();
+    const trigger = detectPaletteTrigger(nextVal, e.target.selectionStart ?? nextVal.length);
+    if (trigger && (!paletteTrigger || paletteTrigger.kind !== trigger.kind)) {
+      refreshPaletteContextData();
+    }
+    setPaletteTrigger(trigger);
+    setPaletteSelectedIndex(0);
+  };
+
+  const paletteItems: PaletteItem[] = paletteTrigger
+    ? buildPaletteItems({
+        trigger: paletteTrigger,
+        activeModes: {
+          autoRoute: autoRouteEnabled,
+          coder: coderEnabled,
+          scholar: scholarEnabled,
+          interview: interviewEnabled,
+          tutor: tutorEnabled,
+          architect: architectEnabled,
+          dataAnalysis: dataAnalysisEnabled,
+          webFetcher: webFetcherEnabled,
+          wikimedia: wikimediaEnabled,
+          automation: automationEnabled,
+          commander: commanderEnabled,
+          swarmLive: swarmLiveEnabled,
+          multiChat: multiChatEnabled,
+          newAgent: newAgentEnabled,
+          voiceAi: voiceAiEnabled,
+          webSearch: webSearchEnabled,
+          deepResearch: deepResearchEnabled,
+          imageGen: imageGenEnabled,
+          knowledgeBase: knowledgeBaseEnabled,
+        },
+        workflows: savedWorkflows,
+        documents: libraryDocs,
+        skills: savedSkills,
+        memoryCount: permanentMemories.length,
+      })
+    : [];
+
+  const executeSavedWorkflowInChat = async (workflow: Workflow, inputOverride?: string) => {
+    if (loading) return;
+    const displayUserText = inputOverride?.trim()
+      ? `/run ${workflow.name} — ${inputOverride.trim()}`
+      : `/run ${workflow.name}`;
+
+    setInput('');
+    setPaletteTrigger(null);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+    }
+    setError('');
+
+    const userMsg: Message = { role: 'user', content: displayUserText };
+    setMessages((current) => [...current, userMsg]);
+    setLoading(true);
+    setSpecialistProgress(20);
+    setSpecialistPhase(`Starting workflow "${workflow.name}"...`);
+
+    try {
+      const result = await runSavedWorkflowForChat(workflow, inputOverride, (phase) => {
+        setSpecialistProgress((prev) => Math.min(92, Math.max(prev + 12, 35)));
+        setSpecialistPhase(phase);
+      });
+      const assistantMsg: Message = {
+        role: 'assistant',
+        content: result.content,
+        tool: 'automation',
+      };
+      setMessages((current) => [...current, assistantMsg]);
+    } catch (wfErr) {
+      const errText = wfErr instanceof Error ? wfErr.message : 'Workflow execution failed.';
+      setError(errText);
+      setMessages((current) => [
+        ...current,
+        { role: 'assistant', content: `Workflow **${workflow.name}** failed: ${errText}`, tool: 'automation' },
+      ]);
+    } finally {
+      setLoading(false);
+      setSpecialistProgress(0);
+      setSpecialistPhase('');
+    }
+  };
+
+  const handleSelectPaletteItem = (item: PaletteItem) => {
+    if (!paletteTrigger) return;
+    playTapSound();
+
+    if (item.kind === 'slash') {
+      setPaletteTrigger(null);
+      setPaletteSelectedIndex(0);
+
+      if (item.actionType === 'workflow' && item.workflow) {
+        void executeSavedWorkflowInChat(item.workflow);
+        return;
+      }
+
+      // Clear slash command text so user can immediately type their prompt
+      setInput('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+        textareaRef.current.focus();
+      }
+
+      if (item.actionType === 'mode') {
+        const modeMap: Record<string, { active: boolean; toggle: () => void }> = {
+          autoRoute: { active: autoRouteEnabled, toggle: toggleAutoRoute },
+          coder: { active: coderEnabled, toggle: toggleCoder },
+          scholar: { active: scholarEnabled, toggle: toggleScholar },
+          interview: { active: interviewEnabled, toggle: toggleInterview },
+          tutor: { active: tutorEnabled, toggle: toggleTutor },
+          architect: { active: architectEnabled, toggle: toggleArchitect },
+          dataAnalysis: { active: dataAnalysisEnabled, toggle: toggleDataAnalysis },
+          webFetcher: { active: webFetcherEnabled, toggle: toggleWebFetcher },
+          wikimedia: { active: wikimediaEnabled, toggle: toggleWikimedia },
+          automation: { active: automationEnabled, toggle: toggleAutomation },
+          commander: { active: commanderEnabled, toggle: toggleCommander },
+          swarmLive: { active: swarmLiveEnabled, toggle: toggleSwarmLive },
+          multiChat: { active: multiChatEnabled, toggle: toggleMultiChat },
+          newAgent: { active: newAgentEnabled, toggle: toggleNewAgent },
+          voiceAi: { active: voiceAiEnabled, toggle: toggleVoiceAi },
+        };
+        const target = modeMap[item.actionKey];
+        if (target) {
+          if (!target.active) {
+            target.toggle();
+          } else {
+            triggerSettingsToast(`${item.label} is already active`);
+          }
+        }
+        return;
+      }
+
+      if (item.actionType === 'toggle') {
+        if (item.actionKey === 'webSearch') handleWebSearchClick();
+        else if (item.actionKey === 'deepResearch') toggleDeepResearch();
+        else if (item.actionKey === 'imageGen') handleImageClick();
+        else if (item.actionKey === 'knowledgeBase') toggleKnowledgeBase();
+        return;
+      }
+      return;
+    }
+
+    // Mention insertion ("@")
+    const insertion = item.insertText || `${item.command} `;
+    const before = input.slice(0, paletteTrigger.startIndex);
+    const after = input.slice(paletteTrigger.endIndex);
+    const nextValue = `${before}${insertion}${after}`;
+    const nextCaret = before.length + insertion.length;
+    setInput(nextValue);
+    setPaletteTrigger(null);
+    setPaletteSelectedIndex(0);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCaret, nextCaret);
+        adjustTextareaHeight();
+      }
+    });
+  };
+
+  const handleTriggerPaletteButton = (prefix: '/' | '@') => {
+    playTapSound();
+    refreshPaletteContextData();
+    if (prefix === '/') {
+      const nextVal = input.startsWith('/') ? input : `/${input.trimStart()}`;
+      setInput(nextVal);
+      setPaletteTrigger(detectPaletteTrigger(nextVal, nextVal.length));
+      setPaletteSelectedIndex(0);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextVal.length, nextVal.length);
+      });
+    } else {
+      const needsSpace = input.length > 0 && !/\s$/.test(input);
+      const nextVal = `${input}${needsSpace ? ' ' : ''}@`;
+      setInput(nextVal);
+      setPaletteTrigger(detectPaletteTrigger(nextVal, nextVal.length));
+      setPaletteSelectedIndex(0);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(nextVal.length, nextVal.length);
+      });
+    }
   };
 
   const handleBackToOriginalPinnedPage = () => {
@@ -5898,7 +6238,64 @@ I don't see that on the page.`;
 
     if ((!rawMessage && !fileToSend) || loading) return;
 
-    const message = rawMessage || (fileToSend ? `Please analyze the attached ${fileToSend.type === 'image' ? 'image' : 'file'}.` : '');
+    setPaletteTrigger(null);
+
+    // Direct "/run <workflow-name> [optional input]" execution
+    const runCommandMatch = rawMessage.match(/^\/run\s+(.+)$/i);
+    if (runCommandMatch) {
+      const rest = runCommandMatch[1].trim();
+      const workflowsList = storage.getWorkflows();
+      const sortedByLen = [...workflowsList].sort((a, b) => b.name.length - a.name.length);
+      let matchedWf: Workflow | undefined;
+      let inputOverride = '';
+      for (const wf of sortedByLen) {
+        if (rest.toLowerCase() === wf.name.toLowerCase()) {
+          matchedWf = wf;
+          break;
+        }
+        if (rest.toLowerCase().startsWith(wf.name.toLowerCase() + ' ')) {
+          matchedWf = wf;
+          inputOverride = rest.slice(wf.name.length).trim();
+          break;
+        }
+      }
+      if (!matchedWf) {
+        matchedWf = sortedByLen.find((wf) => wf.name.toLowerCase().includes(rest.toLowerCase()));
+      }
+      if (matchedWf) {
+        await executeSavedWorkflowInChat(matchedWf, inputOverride);
+        return;
+      } else {
+        triggerSettingsToast(`No saved workflow matching "${rest}". Type /run to browse saved workflows.`);
+        return;
+      }
+    }
+
+    const parsedMentions = parsePromptMentions(rawMessage);
+    const message =
+      parsedMentions.cleanedPrompt ||
+      (fileToSend ? `Please analyze the attached ${fileToSend.type === 'image' ? 'image' : 'file'}.` : '');
+
+    // Smart Auto-Router classification (when Auto mode is ON and no override pipeline like Deep Research / Image / Automation / Swarm / Commander is active)
+    const shouldAutoRoute =
+      autoRouteEnabled &&
+      !deepResearchEnabled &&
+      !imageGenEnabled &&
+      !automationEnabled &&
+      !swarmLiveEnabled &&
+      !commanderEnabled &&
+      !multiChatEnabled;
+
+    const autoRouteDecision: AutoRouteDecision | undefined = shouldAutoRoute
+      ? classifyAssistantAutoRoute(message)
+      : undefined;
+
+    const effectiveImageGen = imageGenEnabled || autoRouteDecision?.target === 'image';
+    const effectiveWebFetcher = webFetcherEnabled || autoRouteDecision?.target === 'webfetcher';
+    const effectiveScholar = scholarEnabled || autoRouteDecision?.target === 'scholar';
+    const effectiveCoder = coderEnabled || autoRouteDecision?.target === 'coder';
+    const effectiveArchitect = architectEnabled || autoRouteDecision?.target === 'architect';
+    const effectiveDataAnalysis = dataAnalysisEnabled || autoRouteDecision?.target === 'dataAnalyst';
 
     setAttachedFile(null);
     setAttachmentError(null);
@@ -5911,6 +6308,7 @@ I don't see that on the page.`;
     const userMessage: Message = {
       role: 'user',
       content: rawMessage || (fileToSend ? `Attached ${fileToSend.name}` : message),
+      injectedMentions: parsedMentions.matchedBadges.length > 0 ? parsedMentions.matchedBadges : undefined,
       attachedImage:
         fileToSend?.type === 'image' && fileToSend.dataUrl
           ? {
@@ -6103,8 +6501,8 @@ I don't see that on the page.`;
       return;
     }
 
-    // If Image Generation mode is ON, route directly to Image Studio generation infrastructure
-    if (imageGenEnabled) {
+    // If Image Generation mode is ON (or Auto Router chose Image Gen), route directly to Image Studio generation infrastructure
+    if (effectiveImageGen) {
       console.log('[Official Page] skipped: Image mode is active');
       console.log('[AI Assistant] Automatic search skipped: Image mode is active');
 
@@ -6124,7 +6522,11 @@ I don't see that on the page.`;
         }
       }
 
-      setImageLoadingPhase('Initiating image synthesis...');
+      setImageLoadingPhase(
+        autoRouteDecision
+          ? 'Auto Router → Image Gen · Initiating image synthesis...'
+          : 'Initiating image synthesis...',
+      );
       try {
         const imageResult = await generateStudioImage(promptToUse, {
           onProgress: (phase) => setImageLoadingPhase(phase),
@@ -6172,6 +6574,7 @@ I don't see that on the page.`;
             : `Here is your generated image for: "${message}"`,
           tool: 'image',
           image: imagePayload,
+          autoRouted: autoRouteDecision,
         };
 
         setMessages((current) => [...current, assistantMessage]);
@@ -6373,8 +6776,8 @@ I don't see that on the page.`;
     // 8. Architect / Data Analysis (vector SVG software blueprints / Recharts metrics)
     // =========================================================================
 
-    // 1. Check Web Fetcher mode if enabled
-    if (webFetcherEnabled) {
+    // 1. Check Web Fetcher mode if enabled (or selected by Auto Router)
+    if (effectiveWebFetcher) {
       const directUrl = extractUrlOrDomain(message);
       const pickedNumber = parseSelectionNumber(message);
       const asksForWebsite = webFetcherPinnedPage
@@ -6389,10 +6792,10 @@ I don't see that on the page.`;
       // Everything else goes to Coder.
       const shouldWebFetcherHandle =
         Boolean(directUrl) ||
-        (pickedNumber !== null && (webFetcherList.length > 0 || !coderEnabled)) ||
+        (pickedNumber !== null && (webFetcherList.length > 0 || !effectiveCoder)) ||
         asksForWebsite ||
         Boolean(webFetcherPinnedPage) ||
-        !coderEnabled;
+        !effectiveCoder;
 
       if (shouldWebFetcherHandle) {
         if (directUrl) {
@@ -6536,6 +6939,7 @@ DIRECTIVES:
               content: finalAnswerText,
               reasoning: reasoningTrace,
               tool: 'webfetcher',
+              autoRouted: autoRouteDecision,
             };
 
             setMessages((current) => [...current, assistantMessage]);
@@ -7184,10 +7588,14 @@ I don't see that on the page.
       return;
     }
 
-    // 2.5 Check Scholar mode
-    if (scholarEnabled) {
+    // 2.5 Check Scholar mode (or selected by Auto Router)
+    if (effectiveScholar) {
       setSpecialistProgress(20);
-      setSpecialistPhase('Searching academic research papers via Scholar API...');
+      setSpecialistPhase(
+        autoRouteDecision
+          ? 'Auto Router → Scholar · Searching academic research papers...'
+          : 'Searching academic research papers via Scholar API...',
+      );
 
       let fetchedPapers: ScholarPaperItem[] = [];
 
@@ -7288,6 +7696,7 @@ I don't see that on the page.
           reasoning: response.reasoning,
           tool: 'scholar',
           scholarPapers: fetchedPapers.length > 0 ? fetchedPapers : undefined,
+          autoRouted: autoRouteDecision,
         };
 
         setMessages((current) => {
@@ -7319,22 +7728,46 @@ I don't see that on the page.
       return;
     }
 
-    // 3. Check New Agent, Coder, Architect, Data Analysis modes
+    // 3. Check New Agent, Coder, Architect, Data Analysis modes (or selected by Auto Router)
     const isNewAgentSlash = /^\/(?:newagent|new_agent)(?:\s+|$)/i.test(message.trim());
-    const isOtherSpecialistActive = newAgentEnabled || isNewAgentSlash || coderEnabled || architectEnabled || dataAnalysisEnabled;
+    const isOtherSpecialistActive =
+      newAgentEnabled ||
+      isNewAgentSlash ||
+      effectiveCoder ||
+      effectiveArchitect ||
+      effectiveDataAnalysis;
 
     if (isOtherSpecialistActive) {
-      let effectiveMessage = message;
+      let docGroundingCitations: DocumentCitation[] = [];
+      let groundedBaseMessage = message;
+      if (knowledgeBaseEnabled || parsedMentions.wantsDoc) {
+        setSpecialistProgress(8);
+        setSpecialistPhase('Searching Document Library for grounded context...');
+        const grounding = await retrieveDocumentGrounding(message, {
+          specificDocQueries: parsedMentions.specificDocQueries,
+          explicitMention: parsedMentions.wantsDoc,
+          topK: 5,
+        });
+        if (grounding.notice) triggerSettingsToast(grounding.notice);
+        if (grounding.citations.length > 0) {
+          docGroundingCitations = grounding.citations;
+          groundedBaseMessage = `${grounding.contextPrompt}\n\nUSER REQUEST:\n${message}`;
+        }
+      }
+
+      let effectiveMessage = groundedBaseMessage;
       let effectiveTool: Message['tool'] = 'agent';
 
       if (newAgentEnabled || isNewAgentSlash) {
-        effectiveMessage = isNewAgentSlash ? message : `/newagent ${message}`;
+        effectiveMessage = isNewAgentSlash ? groundedBaseMessage : `/newagent ${groundedBaseMessage}`;
         effectiveTool = 'agent';
-      } else if (coderEnabled) {
-        effectiveMessage = /^\/codeonline(?:\s+|$)/i.test(message.trim()) ? message : `/codeonline ${message}`;
+      } else if (effectiveCoder) {
+        effectiveMessage = /^\/codeonline(?:\s+|$)/i.test(groundedBaseMessage.trim())
+          ? groundedBaseMessage
+          : `/codeonline ${groundedBaseMessage}`;
         effectiveTool = 'coder';
       } else {
-        effectiveTool = architectEnabled ? 'architect' : 'dataAnalyst';
+        effectiveTool = effectiveArchitect ? 'architect' : 'dataAnalyst';
       }
 
       setSpecialistProgress(10);
@@ -7342,10 +7775,12 @@ I don't see that on the page.
         newAgentEnabled || isNewAgentSlash
           ? 'Initializing Dynamic Agent pipeline (Planner analyzing domain & formulating 3 specialists)...'
           : effectiveMessage.startsWith('/codeonline')
-          ? 'Initializing Coder agent (Planner & Researcher formulating technical blueprint)...'
-          : architectEnabled && dataAnalysisEnabled
+          ? autoRouteDecision
+            ? 'Auto Router → Coder + Canvas · Formulating technical blueprint...'
+            : 'Initializing Coder agent (Planner & Researcher formulating technical blueprint)...'
+          : effectiveArchitect && effectiveDataAnalysis
           ? 'Initializing Architect & Data Analysis pipeline...'
-          : architectEnabled
+          : effectiveArchitect
           ? 'Initializing Architect agent (Planner formulating blueprint strategy)...'
           : 'Initializing Data Analysis agent (Planner formulating metrics strategy)...'
       );
@@ -7363,8 +7798,8 @@ I don't see that on the page.
           effectiveMessage,
           jarvisConfig,
           false, // deepResearch = false
-          architectEnabled,
-          dataAnalysisEnabled,
+          effectiveArchitect,
+          effectiveDataAnalysis,
           false, // imageMode
           (step: JarvisExecutionStep) => {
             let pct = 15;
@@ -7411,6 +7846,8 @@ I don't see that on the page.
           searchedWeb: Boolean(result.sources && result.sources.length > 0),
           diagramSvg: result.diagramSvg,
           chartData: result.chartData,
+          autoRouted: autoRouteDecision,
+          docCitations: docGroundingCitations.length > 0 ? docGroundingCitations : undefined,
         };
 
         setMessages((current) => {
@@ -7451,7 +7888,10 @@ I don't see that on the page.
       return;
     }
 
-    const isWebSearchForced = webSearchEnabled;
+    const isWebSearchForced =
+      webSearchEnabled ||
+      parsedMentions.wantsWeb ||
+      autoRouteDecision?.target === 'search';
 
     try {
       const currentLanguage = storage.getAssistantLanguage();
@@ -7492,9 +7932,37 @@ I don't see that on the page.
       const customKeyPayload = isCustomSearchActive ? customSearchKey.trim() : undefined;
       const customUrlPayload = isCustomSearchActive ? customSearchUrl.trim() : undefined;
 
+      // Document Library (@doc / Knowledge Base) Grounding
+      let docGroundingCitations: DocumentCitation[] = [];
       let effectiveTurnMessage = message;
+      if (knowledgeBaseEnabled || parsedMentions.wantsDoc) {
+        setSpecialistProgress(25);
+        setSpecialistPhase('Searching Document Library for grounded context...');
+        const grounding = await retrieveDocumentGrounding(message, {
+          specificDocQueries: parsedMentions.specificDocQueries,
+          explicitMention: parsedMentions.wantsDoc,
+          topK: 5,
+        });
+        if (grounding.notice) {
+          triggerSettingsToast(grounding.notice);
+        }
+        if (grounding.citations.length > 0) {
+          docGroundingCitations = grounding.citations;
+          effectiveTurnMessage = `${grounding.contextPrompt}\n\nUSER QUESTION:\n${effectiveTurnMessage}`;
+        }
+        setSpecialistProgress(55);
+        setSpecialistPhase(
+          grounding.citations.length > 0
+            ? `Grounded in ${grounding.matchedDocNames.length} document${grounding.matchedDocNames.length === 1 ? '' : 's'} · Generating answer...`
+            : 'Generating answer...',
+        );
+      } else if (autoRouteDecision) {
+        setSpecialistProgress(35);
+        setSpecialistPhase(`Auto Router → ${autoRouteDecision.label}...`);
+      }
+
       if (fileToSend?.type === 'document' && fileToSend.content) {
-        effectiveTurnMessage = formatPromptWithAttachments(message, [
+        effectiveTurnMessage = formatPromptWithAttachments(effectiveTurnMessage, [
           {
             id: `doc-${Date.now()}`,
             name: fileToSend.name,
@@ -7504,6 +7972,29 @@ I don't see that on the page.
             content: fileToSend.content,
           },
         ]);
+      }
+
+      // Build explicit @skill and @memory directives for this turn
+      const extraSkillBlocks: string[] = [];
+      if (parsedMentions.wantsSkill) {
+        if (parsedMentions.specificSkillQueries.length > 0) {
+          for (const sq of parsedMentions.specificSkillQueries) {
+            const match = savedSkills.find(
+              (s) => s.name.toLowerCase() === sq.toLowerCase() || s.name.toLowerCase().includes(sq.toLowerCase()),
+            );
+            if (match && !match.enabled) {
+              extraSkillBlocks.push(`### Explicit Skill: ${match.name}\n${match.text}`);
+            }
+          }
+        } else if (savedSkills.length > 0 && savedSkills.every((s) => !s.enabled)) {
+          // If user typed @skill but none are enabled globally, inject the first saved skill
+          extraSkillBlocks.push(`### Explicit Skill: ${savedSkills[0].name}\n${savedSkills[0].text}`);
+        }
+      }
+      if (parsedMentions.wantsMemory && (currentPermanentMemories.length > 0 || smartMemory.trim())) {
+        extraSkillBlocks.push(
+          'EXPLICIT MEMORY FOCUS: The user explicitly invoked @memory. Prioritize and reference relevant facts from their Permanent Memories and session Smart Memory directly in your answer.',
+        );
       }
 
       const sessionProvider = storage.getProviderForSession(activeProviderId, activeModelId);
@@ -7524,6 +8015,7 @@ I don't see that on the page.
           image: fileToSend?.type === 'image' ? fileToSend.dataUrl : undefined,
           skillsText: [
             buildActiveSkillsText(),
+            ...extraSkillBlocks,
             tutorSessionForTurn ? buildTutorDirective(tutorSessionForTurn) : '',
             interviewSessionForTurn ? buildInterviewDirective(interviewSessionForTurn) : '',
           ]
@@ -7554,6 +8046,8 @@ I don't see that on the page.
         searchedWeb: usedWebSearch,
         searchSource: response.searchSource,
         searchNotice: response.searchNotice,
+        autoRouted: autoRouteDecision,
+        docCitations: docGroundingCitations.length > 0 ? docGroundingCitations : undefined,
       };
 
       setMessages((current) => {
@@ -9829,6 +10323,23 @@ I don't see that on the page.
                           </div>
                         )}
 
+                        {/* Smart Auto-Router Specialist Badge */}
+                        {message.autoRouted && (
+                          <div
+                            className="flex items-center gap-1.5 pt-1 pb-0.5 text-[11.5px] text-zinc-400 flex-wrap"
+                            title={message.autoRouted.reason}
+                          >
+                            <Wand2 size={12} className="text-sky-400 shrink-0" />
+                            <span className="font-medium text-sky-300 whitespace-nowrap">
+                              Auto → {message.autoRouted.label}
+                            </span>
+                            <span className="text-zinc-600 hidden sm:inline" aria-hidden="true">·</span>
+                            <span className="text-zinc-500 hidden sm:inline truncate max-w-[320px]">
+                              {message.autoRouted.reason}
+                            </span>
+                          </div>
+                        )}
+
                         {/* Collapsible Verified Sources Panel with 10-item scrollable grid & domain trust badges */}
                         {hasSources && expandedSources[index] && (
                           <div
@@ -10543,6 +11054,11 @@ I don't see that on the page.
                           </div>
                         )}
 
+                        {/* Document Library Inline Grounding Citations */}
+                        {message.docCitations && message.docCitations.length > 0 && (
+                          <DocumentCitationsPanel citations={message.docCitations} theme={theme} />
+                        )}
+
                         {/* Generated Image Bubble (if present) */}
                         {message.image && (
                           <AssistantImageCard
@@ -10806,6 +11322,54 @@ I don't see that on the page.
                               aria-label="Open in Live AI Canvas Studio"
                             >
                               <Code2 size={13} />
+                            </button>
+
+                            {/* One-Click Send to Telegram Button */}
+                            <button
+                              type="button"
+                              onClick={() => handleSendMessageToTelegram(message.content, index)}
+                              disabled={telegramSendState[index] === 'sending'}
+                              className={`px-2 py-1.5 min-h-[32px] sm:min-h-[26px] rounded-md transition-colors flex items-center gap-1 text-xs cursor-pointer disabled:opacity-60 ${
+                                telegramSendState[index] === 'sent'
+                                  ? 'text-emerald-400 bg-emerald-500/10'
+                                  : telegramSendState[index] === 'error'
+                                  ? 'text-amber-400 bg-amber-500/10'
+                                  : theme === 'fulldark'
+                                  ? 'hover:text-sky-300 hover:bg-[#282828]'
+                                  : 'hover:text-sky-300 hover:bg-zinc-800'
+                              }`}
+                              title={
+                                telegramSendState[index] === 'sending'
+                                  ? 'Sending answer to Telegram...'
+                                  : telegramSendState[index] === 'sent'
+                                  ? 'Sent to Telegram'
+                                  : telegramSendState[index] === 'error'
+                                  ? 'Telegram delivery failed — check connection on Telegram page'
+                                  : 'Send this answer to your connected Telegram bot'
+                              }
+                              aria-label="Send to Telegram"
+                            >
+                              {telegramSendState[index] === 'sending' ? (
+                                <>
+                                  <Loader2 size={13} className="animate-spin text-sky-400" />
+                                  <span className="text-[11px] font-medium text-sky-300 whitespace-nowrap">Sending…</span>
+                                </>
+                              ) : telegramSendState[index] === 'sent' ? (
+                                <>
+                                  <Check size={13} className="text-emerald-400" />
+                                  <span className="text-[11px] font-medium text-emerald-400 whitespace-nowrap">Sent</span>
+                                </>
+                              ) : telegramSendState[index] === 'error' ? (
+                                <>
+                                  <AlertCircle size={13} className="text-amber-400" />
+                                  <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap">Retry</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Send size={12.5} />
+                                  <span className="text-[11px] hidden sm:inline whitespace-nowrap">Telegram</span>
+                                </>
+                              )}
                             </button>
 
                             {/* Delete Answer Button */}
@@ -11547,12 +12111,59 @@ I don't see that on the page.
 
             {/* Input Textarea & Top-Right More Options Button */}
             <div className="relative flex items-start">
+              {/* Unified "/" Slash Command & "@" Mention Palette */}
+              {paletteTrigger && (
+                <ComposerCommandPalette
+                  trigger={paletteTrigger}
+                  items={paletteItems}
+                  selectedIndex={paletteSelectedIndex}
+                  theme={theme}
+                  onSelect={handleSelectPaletteItem}
+                  onHoverIndex={setPaletteSelectedIndex}
+                  onClose={() => setPaletteTrigger(null)}
+                />
+              )}
+
               <textarea
                 ref={textareaRef}
                 value={input}
                 onChange={handleInputChange}
+                onSelect={(e) => {
+                  const target = e.currentTarget;
+                  const nextTrigger = detectPaletteTrigger(target.value, target.selectionStart ?? target.value.length);
+                  if (!nextTrigger && paletteTrigger) {
+                    setPaletteTrigger(null);
+                  }
+                }}
                 onPaste={handleInputPaste}
                 onKeyDown={(e) => {
+                  if (paletteTrigger) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      if (paletteItems.length > 0) {
+                        setPaletteSelectedIndex((prev) => (prev + 1) % paletteItems.length);
+                      }
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (paletteItems.length > 0) {
+                        setPaletteSelectedIndex((prev) => (prev - 1 + paletteItems.length) % paletteItems.length);
+                      }
+                      return;
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setPaletteTrigger(null);
+                      return;
+                    }
+                    if ((e.key === 'Enter' || e.key === 'Tab') && !e.shiftKey && paletteItems.length > 0) {
+                      e.preventDefault();
+                      const chosen = paletteItems[paletteSelectedIndex] || paletteItems[0];
+                      if (chosen) handleSelectPaletteItem(chosen);
+                      return;
+                    }
+                  }
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
                     sendMessage();
@@ -11571,7 +12182,9 @@ I don't see that on the page.
                       : 'e.g. Interview me for Senior Frontend Dev, or interview me to design a logo...'
                     : automationEnabled
                     ? 'Describe a goal to automate, or ask for a plan change...'
-                    : 'Ask NEXUS AI anything...'
+                    : autoRouteEnabled
+                    ? 'Auto Router ON — ask anything, or type / for modes & @ for context...'
+                    : 'Ask NEXUS AI anything... (type / for modes, @ for context)'
                 }
                 aria-label={
                   deepResearchEnabled
@@ -11655,7 +12268,7 @@ I don't see that on the page.
                   type="button"
                   onClick={() => setMoreOptionsOpen((prev) => !prev)}
                   className={`text-xs p-1.5 rounded-lg border transition-all flex items-center justify-center gap-1 ${
-                    moreOptionsOpen || architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled
+                    moreOptionsOpen || autoRouteEnabled || architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled
                       ? theme === 'classic'
                         ? 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40 shadow-[0_0_8px_rgba(6,182,212,0.2)]'
                         : theme === 'fulldark'
@@ -11670,7 +12283,7 @@ I don't see that on the page.
                   title={
                     moreOptionsOpen
                       ? 'Close quick modes menu'
-                      : 'Specialist Modes (mutually exclusive): Architect, Data Analysis, Multi Chat, Voice AI, Coder, Web Fetcher, Wikimedia, Scholar, Tutor, Interview Coach, Automation, New Agent, Swarm Live, Commander'
+                      : 'Specialist Modes (mutually exclusive): Auto Router, Architect, Data Analysis, Multi Chat, Voice AI, Coder, Web Fetcher, Wikimedia, Scholar, Tutor, Interview Coach, Automation, New Agent, Swarm Live, Commander'
                   }
                   aria-label="More options"
                   aria-expanded={moreOptionsOpen}
@@ -11681,7 +12294,7 @@ I don't see that on the page.
                       moreOptionsOpen ? 'rotate-180 text-cyan-400' : ''
                     }`}
                   />
-                  {(architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled) && (
+                  {(autoRouteEnabled || architectEnabled || dataAnalysisEnabled || multiChatEnabled || voiceAiEnabled || coderEnabled || webFetcherEnabled || wikimediaEnabled || scholarEnabled || tutorEnabled || interviewEnabled || automationEnabled || newAgentEnabled || swarmLiveEnabled || commanderEnabled) && (
                     <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 shadow-[0_0_6px_rgba(6,182,212,0.8)]" />
                   )}
                 </button>
@@ -11941,6 +12554,102 @@ I don't see that on the page.
                           </div>
                         )}
                       </div>
+
+                      {/* 0c. Smart Auto Router Toggle */}
+                      <button
+                        type="button"
+                        onClick={toggleAutoRoute}
+                        className={`w-full p-2 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                          autoRouteEnabled
+                            ? 'border-sky-500/40 bg-sky-950/30 text-sky-200 shadow-[0_0_10px_rgba(56,189,248,0.12)]'
+                            : 'border-transparent hover:bg-zinc-800/60 text-zinc-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-lg grid place-items-center shrink-0 ${
+                              autoRouteEnabled
+                                ? 'bg-sky-500/20 text-sky-300 border border-sky-500/30'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            <Wand2 size={13} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                              <span>Auto Router</span>
+                              {autoRouteEnabled && (
+                                <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-sky-950 text-sky-300 border border-sky-500/40">
+                                  ON
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] text-zinc-400 truncate">
+                              Auto-pick Search, Coder, Scholar or Image
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className={`w-8 h-4 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                            autoRouteEnabled ? 'bg-sky-500' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <div
+                            className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                              autoRouteEnabled ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                      </button>
+
+                      {/* 0d. Document Library Knowledge Base Toggle */}
+                      <button
+                        type="button"
+                        onClick={toggleKnowledgeBase}
+                        className={`w-full p-2 rounded-xl border text-left flex items-center justify-between transition-all cursor-pointer ${
+                          knowledgeBaseEnabled
+                            ? 'border-amber-500/40 bg-amber-950/30 text-amber-200 shadow-[0_0_10px_rgba(245,158,11,0.12)]'
+                            : 'border-transparent hover:bg-zinc-800/60 text-zinc-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-7 h-7 rounded-lg grid place-items-center shrink-0 ${
+                              knowledgeBaseEnabled
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                                : 'bg-zinc-800 text-zinc-400'
+                            }`}
+                          >
+                            <Database size={13} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-zinc-100 flex items-center gap-1.5">
+                              <span>Document Library</span>
+                              {knowledgeBaseEnabled && (
+                                <span className="text-[9px] font-mono font-semibold px-1.5 py-0.2 rounded bg-amber-950 text-amber-300 border border-amber-500/40">
+                                  ON
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10.5px] text-zinc-400 truncate tabular-nums">
+                              {libraryDocs.length > 0
+                                ? `${libraryDocs.filter((d) => d.enabledForJarvis).length} active doc${libraryDocs.filter((d) => d.enabledForJarvis).length === 1 ? '' : 's'} · @doc citations`
+                                : 'Upload docs in Settings → Library'}
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className={`w-8 h-4 rounded-full transition-colors relative flex items-center p-0.5 shrink-0 ${
+                            knowledgeBaseEnabled ? 'bg-amber-500' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <div
+                            className={`w-3 h-3 rounded-full bg-white shadow-sm transition-transform duration-150 ${
+                              knowledgeBaseEnabled ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                      </button>
 
                       {/* 1. Architect Toggle */}
                     <button
@@ -12650,8 +13359,88 @@ I don't see that on the page.
                   : 'border-zinc-800/60'
               }`}
             >
-              {/* Deep Research Toggle, Web Search Toggle, Image Toggle & Language tag */}
-              <div className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
+              {/* Auto Router, Knowledge Base, Deep Research, Web Search, Image & Quick Palette Triggers */}
+              <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
+                {/* Smart Auto Router Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleAutoRoute}
+                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
+                    autoRouteEnabled
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40 font-medium shadow-[0_0_10px_rgba(56,189,248,0.15)]'
+                      : theme === 'classic'
+                      ? 'text-cyan-300/70 border-transparent hover:text-cyan-200 hover:bg-cyan-950/40'
+                      : theme === 'fulldark'
+                      ? 'text-[#a1a1aa] border-transparent hover:text-[#ececec] hover:bg-[#2a2a2a]'
+                      : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
+                  }`}
+                  title={
+                    autoRouteEnabled
+                      ? 'Smart Auto Router is ON: automatically routes prompts to Web Search, Coder + Canvas, Scholar, Image Gen, or General'
+                      : 'Turn on Smart Auto Router to automatically route each prompt to the best specialist'
+                  }
+                >
+                  <Wand2 size={12} className={autoRouteEnabled ? 'text-sky-400' : 'text-zinc-400'} />
+                  <span>Auto</span>
+                </button>
+
+                {/* Document Library (Knowledge Base) Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleKnowledgeBase}
+                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
+                    knowledgeBaseEnabled
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 font-medium shadow-[0_0_10px_rgba(245,158,11,0.15)]'
+                      : theme === 'classic'
+                      ? 'text-cyan-300/70 border-transparent hover:text-cyan-200 hover:bg-cyan-950/40'
+                      : theme === 'fulldark'
+                      ? 'text-[#a1a1aa] border-transparent hover:text-[#ececec] hover:bg-[#2a2a2a]'
+                      : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
+                  }`}
+                  title={
+                    knowledgeBaseEnabled
+                      ? `Document Library RAG is ON (${libraryDocs.filter((d) => d.enabledForJarvis).length} active docs). Or mention @doc in any prompt.`
+                      : 'Ground replies in your saved Document Library with inline citations (or type @doc)'
+                  }
+                >
+                  <Database size={12} className={knowledgeBaseEnabled ? 'text-amber-400' : 'text-zinc-400'} />
+                  <span className="tabular-nums">
+                    Docs{libraryDocs.filter((d) => d.enabledForJarvis).length > 0 ? ` (${libraryDocs.filter((d) => d.enabledForJarvis).length})` : ''}
+                  </span>
+                </button>
+
+                {/* Quick "/" Slash & "@" Mention Triggers (Mobile & Desktop 1-tap access) */}
+                <button
+                  type="button"
+                  onClick={() => handleTriggerPaletteButton('/')}
+                  className={`text-[11px] sm:text-xs px-2 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border border-transparent font-mono transition-all flex items-center shrink-0 cursor-pointer ${
+                    paletteTrigger?.kind === 'slash'
+                      ? 'bg-zinc-800 text-cyan-300 border-cyan-500/40'
+                      : theme === 'fulldark'
+                      ? 'text-[#a1a1aa] hover:text-white hover:bg-[#2a2a2a]'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
+                  }`}
+                  title="Open slash commands (/mode or /run workflow)"
+                  aria-label="Open slash commands"
+                >
+                  /
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleTriggerPaletteButton('@')}
+                  className={`text-[11px] sm:text-xs px-2 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border border-transparent font-mono transition-all flex items-center shrink-0 cursor-pointer ${
+                    paletteTrigger?.kind === 'mention'
+                      ? 'bg-zinc-800 text-amber-300 border-amber-500/40'
+                      : theme === 'fulldark'
+                      ? 'text-[#a1a1aa] hover:text-white hover:bg-[#2a2a2a]'
+                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
+                  }`}
+                  title="Inject context (@doc, @memory, @skill, @web)"
+                  aria-label="Insert context mention"
+                >
+                  @
+                </button>
+
                 {/* Deep Research Toggle */}
                 <button
                   type="button"

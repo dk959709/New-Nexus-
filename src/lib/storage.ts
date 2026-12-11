@@ -2593,6 +2593,22 @@ export const storage = {
     write('nexus-ai-voice-ai-toggle', enabled);
   },
 
+  getAssistantAutoRouteEnabled(): boolean {
+    return read<boolean>('nexus-ai-auto-route-toggle', false);
+  },
+
+  setAssistantAutoRouteEnabled(enabled: boolean): void {
+    write('nexus-ai-auto-route-toggle', enabled);
+  },
+
+  getAssistantKnowledgeBaseEnabled(): boolean {
+    return read<boolean>('nexus-ai-knowledge-base-toggle', false);
+  },
+
+  setAssistantKnowledgeBaseEnabled(enabled: boolean): void {
+    write('nexus-ai-knowledge-base-toggle', enabled);
+  },
+
   getAssistantAudioAutoSpeak(): boolean {
     return read<boolean>('nexus-ai-audio-auto-speak', false);
   },

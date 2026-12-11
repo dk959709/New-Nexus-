@@ -67,3 +67,110 @@ export function detectQueryIntent(query: string): QueryIntent {
     cleanTopic,
   };
 }
+
+export type AutoRouteTarget =
+  | 'image'
+  | 'scholar'
+  | 'coder'
+  | 'architect'
+  | 'dataAnalyst'
+  | 'webfetcher'
+  | 'search'
+  | 'general';
+
+export interface AutoRouteDecision {
+  target: AutoRouteTarget;
+  label: string;
+  reason: string;
+}
+
+const DIRECT_URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/i;
+const IMAGE_GEN_ACTION_REGEX = /\b(generate|create|draw|paint|render|sketch|design|make|illustrate|visualize)\s+(?:me\s+)?(?:a|an|some|the)?\s*(?:[\w-]+\s+){0,4}?(image|photo|photograph|picture|wallpaper|illustration|logo|poster|portrait|artwork|icon|banner|concept art|3d render)\b/i;
+const SCHOLAR_REGEX = /\b(research paper|research papers|academic paper|academic papers|papers? on|papers? about|literature review|peer[- ]reviewed|arxiv|pubmed|semantic scholar|doi\b|citations? for|meta[- ]analysis|systematic review|journal article|scholarly)\b/i;
+const ARCHITECT_REGEX = /\b(architecture diagram|system design diagram|system architecture|flowchart|sequence diagram|entity relationship|erd\b|svg diagram|block diagram|microservices architecture|network topology|blueprint diagram)\b/i;
+const DATA_ANALYST_REGEX = /\b(bar chart|line chart|pie chart|scatter plot|plot a|chart of|graph of|visualize (?:the )?data|compare (?:the )?(?:stats|metrics|numbers|benchmarks)|data analysis|dataset|csv analysis|breakdown chart|trend chart|quarterly revenue)\b/i;
+const CODER_REGEX = /(```[\s\S]*```|\b(write|build|create|implement|code|develop|refactor|debug|fix|optimize|convert|scaffold)\s+(?:me\s+)?(?:a|an|the|this)?\s*(?:[\w-]+\s+){0,3}?(code|script|function|component|app|web app|website|landing page|dashboard|game|calculator|api|endpoint|regex|sql query|hook|class|algorithm|typescript|javascript|python|react|html|css|bash|dockerfile)\b|\b(typeerror|referenceerror|syntaxerror|stack trace|npm run|compile error|unit test|jest|vitest|tailwind css|sql query)\b)/i;
+const REALTIME_SEARCH_REGEX = /\b(latest|today|yesterday|tonight|right now|current|currently|breaking|news|headlines|2025|2026|2027|price of|stock price|weather in|score of|who won|release date|announced|trending|live update|exchange rate|compare latest)\b/i;
+
+/**
+ * Deterministic Smart Auto-Router built on detectQueryIntent.
+ * Classifies an Assistant prompt and picks the best specialist pipeline.
+ */
+export function classifyAssistantAutoRoute(prompt: string): AutoRouteDecision {
+  const trimmed = prompt.trim();
+  const baseIntent = detectQueryIntent(trimmed);
+
+  // 1. Explicit image creation prompt
+  if (IMAGE_GEN_ACTION_REGEX.test(trimmed)) {
+    return {
+      target: 'image',
+      label: 'Image Gen',
+      reason: 'Detected image creation request',
+    };
+  }
+
+  // 2. Academic / research paper lookup
+  if (SCHOLAR_REGEX.test(trimmed)) {
+    return {
+      target: 'scholar',
+      label: 'Scholar',
+      reason: 'Detected academic research & paper query',
+    };
+  }
+
+  // 3. Direct URL analysis (unless primarily asking to code)
+  if (DIRECT_URL_REGEX.test(trimmed) && !CODER_REGEX.test(trimmed)) {
+    return {
+      target: 'webfetcher',
+      label: 'Web Fetcher',
+      reason: 'Detected direct webpage URL to inspect',
+    };
+  }
+
+  // 4. Architecture / SVG diagram request
+  if (ARCHITECT_REGEX.test(trimmed)) {
+    return {
+      target: 'architect',
+      label: 'Architect',
+      reason: 'Detected system architecture or diagram request',
+    };
+  }
+
+  // 5. Data analysis & chart visualization request
+  if (DATA_ANALYST_REGEX.test(trimmed)) {
+    return {
+      target: 'dataAnalyst',
+      label: 'Data Analysis',
+      reason: 'Detected metrics or chart visualization request',
+    };
+  }
+
+  // 6. Coding / interactive app / debugging request
+  if (CODER_REGEX.test(trimmed)) {
+    return {
+      target: 'coder',
+      label: 'Coder + Canvas',
+      reason: 'Detected software engineering or interactive build task',
+    };
+  }
+
+  // 7. Real-time web search or live factual lookup
+  if (
+    REALTIME_SEARCH_REGEX.test(trimmed) ||
+    (baseIntent.primaryCategory === 'web' && /\b(who is|what is the latest|where to|best \w+ in|review of|vs\.?\s+\w+\s+202\d)\b/i.test(trimmed))
+  ) {
+    return {
+      target: 'search',
+      label: 'Web Search',
+      reason: 'Detected live web or current-event lookup',
+    };
+  }
+
+  // 8. Fallback: General Assistant reasoning
+  return {
+    target: 'general',
+    label: 'General',
+    reason: 'Best suited for direct reasoning and conversation',
+  };
+}
+
