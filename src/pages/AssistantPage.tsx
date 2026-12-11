@@ -12284,7 +12284,7 @@ I don't see that on the page.
 
         {/* Input Bar: Clean pinned container */}
         <div
-          className={`sticky bottom-0 pt-4 pb-1 transition-colors ${
+          className={`sticky bottom-0 pt-2 sm:pt-3 pb-1 transition-colors ${
             theme === 'classic'
               ? 'bg-gradient-to-t from-[#060b13] via-[#060b13] to-transparent'
               : theme === 'fulldark'
@@ -12294,7 +12294,7 @@ I don't see that on the page.
         >
           {/* Quick prompts chips if conversation has few messages and user isn't typing */}
           {!isOnlyWelcome && messages.length <= 3 && !input && (
-            <div className="flex items-center gap-2 overflow-x-auto pb-2.5 no-scrollbar">
+            <div className="flex items-center gap-2 overflow-x-auto pb-2 no-scrollbar">
               {(deepResearchEnabled
                 ? QUICK_DEEP_RESEARCH_PROMPTS
                 : imageGenEnabled
@@ -12319,6 +12319,120 @@ I don't see that on the page.
               ))}
             </div>
           )}
+
+          {/* Composer + Secondary Quick Strip Wrapper (anchors / and @ palette cleanly above both) */}
+          <div className="relative">
+            {/* Unified "/" Slash Command & "@" Mention Palette */}
+            {paletteTrigger && (
+              <ComposerCommandPalette
+                trigger={paletteTrigger}
+                items={paletteItems}
+                selectedIndex={paletteSelectedIndex}
+                theme={theme}
+                onSelect={handleSelectPaletteItem}
+                onHoverIndex={setPaletteSelectedIndex}
+                onClose={handleDismissPalette}
+              />
+            )}
+
+            {/* Compact Secondary Strip: Auto Router, Docs (@doc), and / & @ Palette Triggers */}
+            <div className="flex items-center justify-between gap-1.5 mb-1.5 px-0.5 min-w-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+                {/* Smart Auto Router Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleAutoRoute}
+                  className={`text-[11px] px-2.5 py-1 min-h-[30px] sm:min-h-[28px] rounded-full border transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
+                    autoRouteEnabled
+                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40 font-medium'
+                      : theme === 'classic'
+                      ? 'bg-slate-900/70 text-cyan-300/75 border-cyan-500/20 hover:text-cyan-200 hover:border-cyan-400/40'
+                      : theme === 'fulldark'
+                      ? 'bg-[#171717] text-[#a1a1aa] border-[#2a2a2a] hover:text-[#ececec] hover:border-[#3f3f46]'
+                      : 'bg-zinc-900/75 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                  }`}
+                  title={
+                    autoRouteEnabled
+                      ? 'Smart Auto Router is ON: automatically routes prompts to Web Search, Coder + Canvas, Scholar, Image Gen, or General'
+                      : 'Turn on Smart Auto Router to automatically route each prompt to the best specialist'
+                  }
+                  aria-pressed={autoRouteEnabled}
+                >
+                  <Wand2 size={11} className={autoRouteEnabled ? 'text-sky-400 shrink-0' : 'text-zinc-400 shrink-0'} />
+                  <span>Auto</span>
+                </button>
+
+                {/* Document Library (Knowledge Base) Toggle */}
+                <button
+                  type="button"
+                  onClick={toggleKnowledgeBase}
+                  className={`text-[11px] px-2.5 py-1 min-h-[30px] sm:min-h-[28px] rounded-full border transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
+                    knowledgeBaseEnabled
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 font-medium'
+                      : theme === 'classic'
+                      ? 'bg-slate-900/70 text-cyan-300/75 border-cyan-500/20 hover:text-cyan-200 hover:border-cyan-400/40'
+                      : theme === 'fulldark'
+                      ? 'bg-[#171717] text-[#a1a1aa] border-[#2a2a2a] hover:text-[#ececec] hover:border-[#3f3f46]'
+                      : 'bg-zinc-900/75 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                  }`}
+                  title={
+                    knowledgeBaseEnabled
+                      ? `Document Library RAG is ON (${libraryDocs.filter((d) => d.enabledForJarvis).length} active docs). Or mention @doc in any prompt.`
+                      : 'Ground replies in your saved Document Library with inline citations (or type @doc)'
+                  }
+                  aria-pressed={knowledgeBaseEnabled}
+                >
+                  <Database size={11} className={knowledgeBaseEnabled ? 'text-amber-400 shrink-0' : 'text-zinc-400 shrink-0'} />
+                  <span className="tabular-nums">
+                    Docs{libraryDocs.filter((d) => d.enabledForJarvis).length > 0 ? ` (${libraryDocs.filter((d) => d.enabledForJarvis).length})` : ''}
+                  </span>
+                </button>
+              </div>
+
+              {/* Quick "/" Slash & "@" Mention Palette Triggers */}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-palette-trigger-btn="true"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleTriggerPaletteButton('/')}
+                  className={`text-[11px] px-2.5 sm:px-2.5 py-1 min-h-[30px] min-w-[34px] sm:min-h-[28px] rounded-full border font-mono transition-all flex items-center justify-center gap-1 shrink-0 whitespace-nowrap cursor-pointer ${
+                    paletteTrigger?.kind === 'slash'
+                      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/40 font-medium'
+                      : theme === 'classic'
+                      ? 'bg-slate-900/70 text-cyan-300/80 border-cyan-500/20 hover:text-cyan-200 hover:border-cyan-400/40'
+                      : theme === 'fulldark'
+                      ? 'bg-[#171717] text-[#a1a1aa] border-[#2a2a2a] hover:text-white hover:border-[#3f3f46]'
+                      : 'bg-zinc-900/75 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                  }`}
+                  title="Open slash commands (/mode or /run workflow)"
+                  aria-label="Open slash commands"
+                >
+                  <span>/</span>
+                  <span className="hidden sm:inline font-sans text-[10.5px] opacity-80">Commands</span>
+                </button>
+                <button
+                  type="button"
+                  data-palette-trigger-btn="true"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => handleTriggerPaletteButton('@')}
+                  className={`text-[11px] px-2.5 sm:px-2.5 py-1 min-h-[30px] min-w-[34px] sm:min-h-[28px] rounded-full border font-mono transition-all flex items-center justify-center gap-1 shrink-0 whitespace-nowrap cursor-pointer ${
+                    paletteTrigger?.kind === 'mention'
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 font-medium'
+                      : theme === 'classic'
+                      ? 'bg-slate-900/70 text-cyan-300/80 border-cyan-500/20 hover:text-cyan-200 hover:border-cyan-400/40'
+                      : theme === 'fulldark'
+                      ? 'bg-[#171717] text-[#a1a1aa] border-[#2a2a2a] hover:text-white hover:border-[#3f3f46]'
+                      : 'bg-zinc-900/75 text-zinc-400 border-zinc-800 hover:text-zinc-200 hover:border-zinc-700'
+                  }`}
+                  title="Inject context (@doc, @memory, @skill, @web)"
+                  aria-label="Insert context mention"
+                >
+                  <span>@</span>
+                  <span className="hidden sm:inline font-sans text-[10.5px] opacity-80">Context</span>
+                </button>
+              </div>
+            </div>
 
           {/* Input Box with Animated Colorful Border & Graphics (No Border Glow) */}
           <div
@@ -12586,19 +12700,6 @@ I don't see that on the page.
 
             {/* Input Textarea & Top-Right More Options Button */}
             <div className="relative flex items-start">
-              {/* Unified "/" Slash Command & "@" Mention Palette */}
-              {paletteTrigger && (
-                <ComposerCommandPalette
-                  trigger={paletteTrigger}
-                  items={paletteItems}
-                  selectedIndex={paletteSelectedIndex}
-                  theme={theme}
-                  onSelect={handleSelectPaletteItem}
-                  onHoverIndex={setPaletteSelectedIndex}
-                  onClose={handleDismissPalette}
-                />
-              )}
-
               <textarea
                 ref={textareaRef}
                 data-palette-input="true"
@@ -13826,7 +13927,7 @@ I don't see that on the page.
               </div>
             )}
 
-            {/* Bottom Controls inside input box */}
+            {/* Bottom Controls inside input box: Clean default trio (Deep Research, Web Search, Image) + Send/Stop */}
             <div
               className={`flex items-center justify-between pt-1 border-t gap-1.5 min-w-0 ${
                 theme === 'classic'
@@ -13836,98 +13937,14 @@ I don't see that on the page.
                   : 'border-zinc-800/60'
               }`}
             >
-              {/* Auto Router, Knowledge Base, Deep Research, Web Search, Image & Quick Palette Triggers */}
+              {/* Default Always-Visible Trio: Deep Research, Web Search & Image */}
               <div className="flex items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar min-w-0 flex-1 py-0.5">
-                {/* Smart Auto Router Toggle */}
-                <button
-                  type="button"
-                  onClick={toggleAutoRoute}
-                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
-                    autoRouteEnabled
-                      ? 'bg-sky-500/15 text-sky-300 border-sky-500/40 font-medium shadow-[0_0_10px_rgba(56,189,248,0.15)]'
-                      : theme === 'classic'
-                      ? 'text-cyan-300/70 border-transparent hover:text-cyan-200 hover:bg-cyan-950/40'
-                      : theme === 'fulldark'
-                      ? 'text-[#a1a1aa] border-transparent hover:text-[#ececec] hover:bg-[#2a2a2a]'
-                      : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
-                  }`}
-                  title={
-                    autoRouteEnabled
-                      ? 'Smart Auto Router is ON: automatically routes prompts to Web Search, Coder + Canvas, Scholar, Image Gen, or General'
-                      : 'Turn on Smart Auto Router to automatically route each prompt to the best specialist'
-                  }
-                >
-                  <Wand2 size={12} className={autoRouteEnabled ? 'text-sky-400' : 'text-zinc-400'} />
-                  <span>Auto</span>
-                </button>
-
-                {/* Document Library (Knowledge Base) Toggle */}
-                <button
-                  type="button"
-                  onClick={toggleKnowledgeBase}
-                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap cursor-pointer ${
-                    knowledgeBaseEnabled
-                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40 font-medium shadow-[0_0_10px_rgba(245,158,11,0.15)]'
-                      : theme === 'classic'
-                      ? 'text-cyan-300/70 border-transparent hover:text-cyan-200 hover:bg-cyan-950/40'
-                      : theme === 'fulldark'
-                      ? 'text-[#a1a1aa] border-transparent hover:text-[#ececec] hover:bg-[#2a2a2a]'
-                      : 'text-zinc-400 border-transparent hover:text-zinc-300 hover:bg-zinc-800/60'
-                  }`}
-                  title={
-                    knowledgeBaseEnabled
-                      ? `Document Library RAG is ON (${libraryDocs.filter((d) => d.enabledForJarvis).length} active docs). Or mention @doc in any prompt.`
-                      : 'Ground replies in your saved Document Library with inline citations (or type @doc)'
-                  }
-                >
-                  <Database size={12} className={knowledgeBaseEnabled ? 'text-amber-400' : 'text-zinc-400'} />
-                  <span className="tabular-nums">
-                    Docs{libraryDocs.filter((d) => d.enabledForJarvis).length > 0 ? ` (${libraryDocs.filter((d) => d.enabledForJarvis).length})` : ''}
-                  </span>
-                </button>
-
-                {/* Quick "/" Slash & "@" Mention Triggers (Mobile & Desktop 1-tap access without keyboard flicker) */}
-                <button
-                  type="button"
-                  data-palette-trigger-btn="true"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleTriggerPaletteButton('/')}
-                  className={`text-[11px] sm:text-xs px-2.5 sm:px-2 py-1.5 min-h-[38px] min-w-[36px] sm:min-h-[28px] sm:min-w-0 rounded-lg border border-transparent font-mono transition-all flex items-center justify-center shrink-0 cursor-pointer ${
-                    paletteTrigger?.kind === 'slash'
-                      ? 'bg-zinc-800 text-cyan-300 border-cyan-500/40'
-                      : theme === 'fulldark'
-                      ? 'text-[#a1a1aa] hover:text-white hover:bg-[#2a2a2a]'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
-                  }`}
-                  title="Open slash commands (/mode or /run workflow)"
-                  aria-label="Open slash commands"
-                >
-                  /
-                </button>
-                <button
-                  type="button"
-                  data-palette-trigger-btn="true"
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => handleTriggerPaletteButton('@')}
-                  className={`text-[11px] sm:text-xs px-2.5 sm:px-2 py-1.5 min-h-[38px] min-w-[36px] sm:min-h-[28px] sm:min-w-0 rounded-lg border border-transparent font-mono transition-all flex items-center justify-center shrink-0 cursor-pointer ${
-                    paletteTrigger?.kind === 'mention'
-                      ? 'bg-zinc-800 text-amber-300 border-amber-500/40'
-                      : theme === 'fulldark'
-                      ? 'text-[#a1a1aa] hover:text-white hover:bg-[#2a2a2a]'
-                      : 'text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60'
-                  }`}
-                  title="Inject context (@doc, @memory, @skill, @web)"
-                  aria-label="Insert context mention"
-                >
-                  @
-                </button>
-
                 {/* Deep Research Toggle */}
                 <button
                   type="button"
                   onClick={toggleDeepResearch}
                   disabled={tutorEnabled || interviewEnabled || automationEnabled}
-                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 ${
+                  className={`text-[11px] sm:text-xs px-1.5 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap ${
                     tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : deepResearchEnabled
@@ -13952,11 +13969,11 @@ I don't see that on the page.
                 >
                   <FlaskConical
                     size={12}
-                    className={deepResearchEnabled ? 'text-emerald-400' : 'text-zinc-400'}
+                    className={deepResearchEnabled ? 'text-emerald-400 shrink-0' : 'text-zinc-400 shrink-0'}
                   />
                   <span>Deep Research</span>
                   {deepResearchEnabled && (
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.8)] shrink-0" />
                   )}
                 </button>
 
@@ -13971,7 +13988,7 @@ I don't see that on the page.
                   onContextMenu={(e) => e.preventDefault()}
                   disabled={deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled}
                   style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
-                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 select-none ${
+                  className={`text-[11px] sm:text-xs px-1.5 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap select-none ${
                     deepResearchEnabled || architectEnabled || dataAnalysisEnabled || tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : webSearchEnabled && webSearchExtendedEnabled
@@ -14009,15 +14026,15 @@ I don't see that on the page.
                     className={
                       !deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !interviewEnabled && !automationEnabled && webSearchEnabled
                         ? webSearchExtendedEnabled
-                          ? 'text-cyan-300'
-                          : 'text-cyan-400'
-                        : 'text-zinc-400'
+                          ? 'text-cyan-300 shrink-0'
+                          : 'text-cyan-400 shrink-0'
+                        : 'text-zinc-400 shrink-0'
                     }
                   />
                   <span>Web Search</span>
                   {!deepResearchEnabled && !architectEnabled && !dataAnalysisEnabled && !tutorEnabled && !interviewEnabled && !automationEnabled && webSearchEnabled && (
                     <span
-                      className={`w-1.5 h-1.5 rounded-full ${
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                         webSearchExtendedEnabled
                           ? 'bg-cyan-300 shadow-[0_0_6px_rgba(103,232,249,0.9)]'
                           : 'bg-cyan-400'
@@ -14042,7 +14059,7 @@ I don't see that on the page.
                   onContextMenu={(e) => e.preventDefault()}
                   disabled={deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled}
                   style={{ WebkitTouchCallout: 'none', userSelect: 'none' }}
-                  className={`text-[11px] sm:text-xs px-2 sm:px-2.5 py-1 sm:py-1.5 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 select-none ${
+                  className={`text-[11px] sm:text-xs px-1.5 sm:px-2.5 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border transition-all flex items-center gap-1 sm:gap-1.5 shrink-0 whitespace-nowrap select-none ${
                     deepResearchEnabled || tutorEnabled || interviewEnabled || automationEnabled
                       ? 'opacity-35 cursor-not-allowed border-transparent text-zinc-500 pointer-events-none'
                       : imageGenEnabled
@@ -14065,7 +14082,7 @@ I don't see that on the page.
                 >
                   <ImageIcon
                     size={12}
-                    className={!deepResearchEnabled && imageGenEnabled ? 'text-purple-400' : 'text-zinc-400'}
+                    className={!deepResearchEnabled && imageGenEnabled ? 'text-purple-400 shrink-0' : 'text-zinc-400 shrink-0'}
                   />
                   <span>Image</span>
                   {!deepResearchEnabled && imageGenEnabled && imageEnhanceEnabled && (
@@ -14073,7 +14090,7 @@ I don't see that on the page.
                   )}
                   {!deepResearchEnabled && imageGenEnabled && (
                     <span
-                      className={`w-1.5 h-1.5 rounded-full ${
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                         imageEnhanceEnabled
                           ? 'bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.8)]'
                           : 'bg-purple-400 shadow-[0_0_6px_rgba(192,132,252,0.8)]'
@@ -14086,10 +14103,10 @@ I don't see that on the page.
                   <button
                     type="button"
                     onClick={() => setSettingsOpen(true)}
-                    className="text-[10px] sm:text-[11px] px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-md bg-zinc-800/80 text-zinc-300 border border-zinc-700/60 hover:border-zinc-600 transition-colors flex items-center gap-1 shrink-0"
+                    className="text-[10px] sm:text-[11px] px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-md bg-zinc-800/80 text-zinc-300 border border-zinc-700/60 hover:border-zinc-600 transition-colors flex items-center gap-1 shrink-0 whitespace-nowrap"
                     title={`Response language set to ${responseLanguage}. Click to change in Settings.`}
                   >
-                    <Languages size={11} className="text-cyan-400" />
+                    <Languages size={11} className="text-cyan-400 shrink-0" />
                     <span>{responseLanguage}</span>
                   </button>
                 )}
@@ -14101,7 +14118,7 @@ I don't see that on the page.
                   <button
                     type="button"
                     onClick={handleStopGeneration}
-                    className="w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center bg-rose-500/20 text-rose-300 border border-rose-500/50 hover:bg-rose-500 hover:text-white transition-all cursor-pointer active:scale-95 shadow-[0_0_16px_rgba(244,63,94,0.3)]"
+                    className="w-9 h-9 rounded-full flex items-center justify-center bg-rose-500/20 text-rose-300 border border-rose-500/50 hover:bg-rose-500 hover:text-white transition-all cursor-pointer active:scale-95 shadow-[0_0_16px_rgba(244,63,94,0.3)]"
                     title="Stop generating"
                     aria-label="Stop generating"
                   >
@@ -14111,7 +14128,7 @@ I don't see that on the page.
                   <button
                     type="submit"
                     disabled={!input.trim() && !attachedFile}
-                    className={`w-10 h-10 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-all ${
+                    className={`w-9 h-9 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-all ${
                       input.trim() || attachedFile
                         ? theme === 'classic'
                           ? 'bg-gradient-to-br from-cyan-400 to-blue-600 text-slate-950 hover:from-cyan-300 hover:to-blue-500 shadow-[0_0_18px_rgba(6,182,212,0.75)] cursor-pointer scale-105'
@@ -14142,6 +14159,7 @@ I don't see that on the page.
               </div>
             </div>
           </form>
+          </div>
           </div>
 
           {/* Subtext info with mobile safe-area inset */}
