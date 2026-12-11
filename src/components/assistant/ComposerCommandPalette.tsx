@@ -645,7 +645,13 @@ export const ComposerCommandPalette: React.FC<ComposerCommandPaletteProps> = ({
   onHoverIndex,
   onClose,
 }) => {
+  const paletteRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     const container = listRef.current;
@@ -655,6 +661,34 @@ export const ComposerCommandPalette: React.FC<ComposerCommandPaletteProps> = ({
       activeEl.scrollIntoView({ block: 'nearest' });
     }
   }, [selectedIndex]);
+
+  // Global Escape and outside-click dismissal (works even when opened via toolbar buttons without textarea focus)
+  useEffect(() => {
+    const handleGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      }
+    };
+
+    const handleGlobalPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (paletteRef.current?.contains(target)) return;
+      // Ignore clicks on the composer textarea or the "/" and "@" toolbar toggle buttons
+      if (target.closest('[data-palette-trigger-btn="true"]')) return;
+      if (target.closest('[data-palette-input="true"]')) return;
+      onCloseRef.current();
+    };
+
+    window.addEventListener('keydown', handleGlobalKeyDown, true);
+    document.addEventListener('pointerdown', handleGlobalPointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleGlobalKeyDown, true);
+      document.removeEventListener('pointerdown', handleGlobalPointerDown);
+    };
+  }, []);
 
   // Group items preserving order
   const groups: Array<{ name: PaletteItem['group']; entries: Array<{ item: PaletteItem; flatIndex: number }> }> = [];
@@ -683,6 +717,7 @@ export const ComposerCommandPalette: React.FC<ComposerCommandPaletteProps> = ({
 
   return (
     <div
+      ref={paletteRef}
       role="listbox"
       aria-label={trigger.kind === 'slash' ? 'Slash commands' : 'Context mentions'}
       className={`absolute bottom-full left-0 right-0 mb-2 rounded-2xl border backdrop-blur-xl z-50 overflow-hidden flex flex-col max-h-[min(320px,52vh)] ${surfaceClass}`}

@@ -401,6 +401,7 @@ export const api = {
       skillsText?: string;
       timeoutMs?: number;
       disableReasoning?: boolean;
+      signal?: AbortSignal;
     },
   ): Promise<{
     answer: string;
@@ -453,6 +454,7 @@ export const api = {
       fallbackReason?: string;
     }>('/api/ai/chat', {
       method: 'POST',
+      signal: options?.signal,
       body: encodeJsonBodyB64({
         message,
         history: history.slice(-4),

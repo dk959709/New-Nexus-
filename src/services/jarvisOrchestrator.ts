@@ -2524,6 +2524,7 @@ export async function runJarvisPipeline(
   },
   newAgentMode = false,
   skillsText?: string,
+  signal?: AbortSignal,
 ): Promise<JarvisExecutionResult> {
   // Safely resolve and validate user's local timezone with fallback to Europe/London
   let effectiveTimeZone = 'Europe/London';
@@ -2712,6 +2713,9 @@ export async function runJarvisPipeline(
     model: string;
     usedFallback?: boolean;
   }> => {
+    if (signal?.aborted) {
+      throw new DOMException('Request aborted by user', 'AbortError');
+    }
     const cfg = getAgentConfig(agentId);
     if (!cfg) {
       return { ok: false, text: '', error: `Agent ${agentId} not found in configuration`, providerName: '', model: '' };
@@ -2790,6 +2794,7 @@ export async function runJarvisPipeline(
         temperature: agentId === 'architect' || agentId === 'coder' ? 0.1 : 0.2,
         maxTokens: effectiveMaxTokens,
         timeoutMs: effectiveTimeoutMs,
+        signal,
       });
 
       return {
@@ -2801,6 +2806,9 @@ export async function runJarvisPipeline(
         usedFallback: res.usedFallback,
       };
     } catch (err: unknown) {
+      if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
       const errorMsg = err instanceof Error ? err.message : String(err);
       return {
         ok: false,

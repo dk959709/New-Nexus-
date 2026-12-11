@@ -2,6 +2,7 @@ import { BASE } from '@/services/api';
 import {
   getLibraryDocuments,
   searchDocumentLibrary,
+  uploadDocumentToLibrary,
 } from '@/services/documentLibraryService';
 import { runWorkflow } from '@/lib/workflowEngine';
 import type { DocumentRetrievalResult, LibraryDocument, Workflow, WorkflowOutput } from '@/types';
@@ -184,6 +185,53 @@ export async function retrieveDocumentGrounding(
     citations,
     matchedDocNames,
   };
+}
+
+/**
+ * Save an assistant reply as an indexed Markdown document in the Document Library
+ * so it becomes immediately searchable via @doc and Knowledge Base grounding.
+ */
+export async function saveAssistantReplyToDocumentLibrary(
+  content: string,
+  promptHint?: string,
+): Promise<LibraryDocument> {
+  const cleanBody = content.trim();
+  if (!cleanBody) {
+    throw new Error('Cannot save an empty reply to the Document Library.');
+  }
+
+  // Derive a clean human-readable document title from the preceding user prompt or first heading/line
+  const headingMatch = cleanBody.match(/^#{1,3}\s+(.+)$/m);
+  const rawSeed =
+    (promptHint && promptHint.trim().replace(/^\/[a-z]+\s+/i, '').trim()) ||
+    headingMatch?.[1]?.trim() ||
+    cleanBody.split('\n').find((line) => line.trim().length > 4)?.trim() ||
+    'AI Assistant Note';
+
+  const cleanTitle = rawSeed
+    .replace(/[#*`[\]()<>:"/\\|?]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 56);
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  const fileName = `${cleanTitle || 'AI Assistant Note'} (${dateTag}).md`;
+
+  const markdownContent = [
+    `# ${cleanTitle || 'AI Assistant Note'}`,
+    '',
+    `Saved from NEXUS AI Assistant on ${new Date().toLocaleString()}`,
+    promptHint?.trim() ? `\nPrompt: ${promptHint.trim()}` : '',
+    '',
+    '---',
+    '',
+    cleanBody,
+  ]
+    .filter((line, idx, arr) => !(line === '' && arr[idx - 1] === ''))
+    .join('\n');
+
+  const file = new File([markdownContent], fileName, { type: 'text/markdown' });
+  return uploadDocumentToLibrary(file);
 }
 
 /**

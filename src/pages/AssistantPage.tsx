@@ -17,7 +17,6 @@ import {
   AlertTriangle,
   Check,
   Volume2,
-  VolumeX,
   Radio,
   Loader2,
   Copy,
@@ -151,7 +150,16 @@ import {
 } from '@/components/assistant/ComposerCommandPalette';
 import { DocumentCitationsPanel } from '@/components/assistant/DocumentCitationsPanel';
 import {
+  InlineUserMessageEditor,
+  UserMessageActionsBar,
+  AssistantReplyActionsBar,
+  type QuickTransformKind,
+  type RegenerateOverride,
+  type ModelChoiceOption,
+} from '@/components/assistant/MessageLifecycleControls';
+import {
   retrieveDocumentGrounding,
+  saveAssistantReplyToDocumentLibrary,
   sendAssistantMessageToTelegram,
   runSavedWorkflowForChat,
   type DocumentCitation,
@@ -250,6 +258,8 @@ type Message = {
   autoRouted?: AutoRouteDecision;
   docCitations?: DocumentCitation[];
   injectedMentions?: string[];
+  originalContent?: string;
+  transformLabel?: string;
 };
 
 // Helper: Clean user's message into a concise search topic for Wikimedia Commons
@@ -2176,6 +2186,13 @@ export function AssistantPage() {
     addedLeadingSpace: boolean;
   } | null>(null);
   const manualMemoryEditedRef = useRef<boolean>(false);
+  const activeRequestAbortRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<number>(0);
+  const [editingUserMsgIndex, setEditingUserMsgIndex] = useState<number | null>(null);
+  const [transformingMsgIndex, setTransformingMsgIndex] = useState<number | null>(null);
+  const [docSaveState, setDocSaveState] = useState<
+    Record<number, 'idle' | 'saving' | 'saved' | 'error'>
+  >({});
   const [telegramSendState, setTelegramSendState] = useState<
     Record<number, 'idle' | 'sending' | 'sent' | 'error'>
   >({});
@@ -3628,6 +3645,297 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
       }, 4500);
     }
   };
+
+  const handleStopGeneration = () => {
+    playTapSound();
+    activeRequestIdRef.current += 1;
+    webFetcherCancelledRef.current = true;
+    if (activeRequestAbortRef.current) {
+      try {
+        activeRequestAbortRef.current.abort();
+      } catch {
+        // Ignore abort errors
+      }
+      activeRequestAbortRef.current = null;
+    }
+    setLoading(false);
+    setTransformingMsgIndex(null);
+    setSpecialistProgress(0);
+    setSpecialistPhase('');
+    setDeepResearchProgress(0);
+    setDeepResearchPhase('');
+    setImageLoadingPhase('');
+    triggerSettingsToast('Generation stopped');
+  };
+
+  const handleSaveReplyToDocumentLibrary = async (content: string, index: number) => {
+    const cleaned = stripTierLabels(content).trim();
+    if (!cleaned || docSaveState[index] === 'saving') return;
+
+    playTapSound();
+    setDocSaveState((prev) => ({ ...prev, [index]: 'saving' }));
+
+    let promptHint = '';
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user' && messages[i].content.trim()) {
+        promptHint = messages[i].content;
+        break;
+      }
+    }
+
+    try {
+      const savedDoc = await saveAssistantReplyToDocumentLibrary(cleaned, promptHint);
+      refreshPaletteContextData();
+      setDocSaveState((prev) => ({ ...prev, [index]: 'saved' }));
+      triggerSettingsToast(`Saved "${savedDoc.name}" to Document Library (@doc)`);
+      setTimeout(() => {
+        setDocSaveState((prev) => ({ ...prev, [index]: 'idle' }));
+      }, 4000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to save to Document Library.';
+      setDocSaveState((prev) => ({ ...prev, [index]: 'error' }));
+      triggerSettingsToast(msg);
+      setTimeout(() => {
+        setDocSaveState((prev) => ({ ...prev, [index]: 'idle' }));
+      }, 4000);
+    }
+  };
+
+  const handleForkChatFromMessage = (index: number) => {
+    if (loading) return;
+    playTapSound();
+    // Archive current conversation cleanly first
+    archiveCurrentSession(messages, smartMemory, activeSessionId, smartMemoryMaxLength, activeProviderId, activeModelId);
+
+    const forkedMessages = messages.slice(0, index + 1).map((m) => ({ ...m }));
+    const forkedId = generateSessionId();
+    const forkedMemory = buildLocalMemory(forkedMessages, smartMemoryMaxLength);
+
+    archiveCurrentSession(
+      forkedMessages,
+      forkedMemory,
+      forkedId,
+      smartMemoryMaxLength,
+      activeProviderId,
+      activeModelId,
+    );
+
+    activeSessionIdRef.current = forkedId;
+    setActiveSessionId(forkedId);
+    saveActiveSessionId(forkedId);
+    setMessages(forkedMessages);
+    manualMemoryEditedRef.current = false;
+    setSmartMemory(forkedMemory);
+    setMemoryDraft(forkedMemory);
+    setEditingUserMsgIndex(null);
+    setTransformingMsgIndex(null);
+    setDocSaveState({});
+    setTelegramSendState({});
+    setExpandedSources({});
+    setCustomFollowUpsMap({});
+    setDismissedFollowUpsMap({});
+    setError('');
+    try {
+      localStorage.setItem(CHAT_KEY, JSON.stringify({ id: forkedId, messages: forkedMessages }));
+      if (forkedMemory) {
+        localStorage.setItem(MEMORY_KEY, forkedMemory);
+      } else {
+        localStorage.removeItem(MEMORY_KEY);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    setSessions(loadChatSessions());
+    triggerSettingsToast('Forked chat into a new saved session');
+  };
+
+  const handleRestoreOriginalReply = (index: number) => {
+    playTapSound();
+    setMessages((current) =>
+      current.map((msg, idx) =>
+        idx === index && msg.originalContent
+          ? {
+              ...msg,
+              content: msg.originalContent,
+              originalContent: undefined,
+              transformLabel: undefined,
+            }
+          : msg,
+      ),
+    );
+  };
+
+  const handleQuickTransformReply = async (
+    index: number,
+    kind: QuickTransformKind,
+    targetLanguage?: string,
+  ) => {
+    if (loading || transformingMsgIndex !== null) return;
+    const targetMsg = messages[index];
+    if (!targetMsg || targetMsg.role !== 'assistant' || !targetMsg.content.trim()) return;
+
+    playTapSound();
+    const sourceContent = targetMsg.originalContent || targetMsg.content;
+    const lang = (targetLanguage || 'Spanish').trim();
+
+    let label = 'Shorter';
+    let instruction =
+      'Rewrite the answer below so it is noticeably shorter, sharper, and focused only on the essential facts. Keep key numbers, links, or code intact. Return ONLY the rewritten answer.';
+
+    if (kind === 'bullets') {
+      label = 'Bullet Points';
+      instruction =
+        'Restructure the answer below into clear, scannable bullet points with concise headings where helpful. Preserve all key facts and details. Return ONLY the restructured answer.';
+    } else if (kind === 'eli5') {
+      label = 'ELI5';
+      instruction =
+        'Rewrite the answer below in simple, everyday language (Explain Like I\'m 5) with a brief relatable analogy, avoiding unnecessary jargon. Return ONLY the simplified answer.';
+    } else if (kind === 'translate') {
+      label = `Translated · ${lang}`;
+      instruction = `Translate the answer below accurately and naturally into ${lang}. Preserve markdown structure, code blocks, and formatting. Return ONLY the translated answer.`;
+    }
+
+    const abortController = new AbortController();
+    activeRequestAbortRef.current = abortController;
+    const requestId = ++activeRequestIdRef.current;
+
+    setTransformingMsgIndex(index);
+    setLoading(true);
+    setError('');
+
+    try {
+      const sessionProvider = storage.getProviderForSession(activeProviderId, activeModelId);
+      const transformPrompt = `${instruction}\n\n---\nORIGINAL ANSWER:\n${sourceContent}`;
+      const res = await api.aiChat(
+        transformPrompt,
+        [],
+        '',
+        sessionProvider,
+        false,
+        {
+          language: kind === 'translate' ? lang : storage.getAssistantLanguage(),
+          signal: abortController.signal,
+          disableReasoning: true,
+        },
+      );
+
+      if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+        return;
+      }
+
+      const rewritten = stripTierLabels(res.answer || '').trim();
+      if (rewritten) {
+        setMessages((current) =>
+          current.map((msg, idx) =>
+            idx === index
+              ? {
+                  ...msg,
+                  content: rewritten,
+                  originalContent: msg.originalContent || msg.content,
+                  transformLabel: label,
+                }
+              : msg,
+          ),
+        );
+        triggerSettingsToast(`Reply transformed (${label})`);
+      }
+    } catch (err) {
+      if (
+        abortController.signal.aborted ||
+        activeRequestIdRef.current !== requestId ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : 'Quick transform failed.';
+      triggerSettingsToast(errMsg);
+    } finally {
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestAbortRef.current = null;
+        setTransformingMsgIndex(null);
+        setLoading(false);
+      }
+    }
+  };
+
+  const handleEditAndResendUserMessage = (index: number, editedText: string) => {
+    const cleaned = editedText.trim();
+    if (!cleaned || loading) return;
+    playTapSound();
+    setEditingUserMsgIndex(null);
+    const truncated = messages.slice(0, index);
+    const nextMemory = buildLocalMemory(truncated, smartMemoryMaxLength);
+    setSmartMemory(nextMemory);
+    setMemoryDraft(nextMemory);
+    setDocSaveState({});
+    setTelegramSendState({});
+    setExpandedSources({});
+    setCustomFollowUpsMap({});
+    setDismissedFollowUpsMap({});
+    void sendMessage(cleaned, {
+      baseMessagesOverride: truncated,
+      baseMemoryOverride: nextMemory,
+    });
+  };
+
+  const handleRegenerateAssistantMessage = (index: number, override?: RegenerateOverride) => {
+    if (loading) return;
+    let userIdx = -1;
+    for (let i = index - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user' && messages[i].content.trim()) {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx === -1) {
+      triggerSettingsToast('No preceding user prompt found to regenerate.');
+      return;
+    }
+
+    playTapSound();
+    const promptToRetry = messages[userIdx].content;
+    const truncated = messages.slice(0, userIdx);
+    const nextMemory = buildLocalMemory(truncated, smartMemoryMaxLength);
+    setSmartMemory(nextMemory);
+    setMemoryDraft(nextMemory);
+    setEditingUserMsgIndex(null);
+    setDocSaveState({});
+    setTelegramSendState({});
+    setExpandedSources({});
+    setCustomFollowUpsMap({});
+    setDismissedFollowUpsMap({});
+    void sendMessage(promptToRetry, {
+      baseMessagesOverride: truncated,
+      baseMemoryOverride: nextMemory,
+      regenerateOverride: override,
+    });
+  };
+
+  const availableModelOptions: ModelChoiceOption[] = (() => {
+    try {
+      const providersState = storage.getAIProvidersState();
+      const opts: ModelChoiceOption[] = [];
+      for (const provider of providersState.providers || []) {
+        if (!provider.enabled) continue;
+        const models = getProviderModels(provider);
+        for (const m of models) {
+          const isActive =
+            (activeProviderId === provider.id && (activeModelId === m.id || (!activeModelId && models[0]?.id === m.id))) ||
+            (activeProviderId === 'existing' && providersState.activeProviderId === provider.id && (provider.model === m.id || models[0]?.id === m.id));
+          opts.push({
+            providerId: provider.id,
+            providerName: provider.name || provider.id,
+            modelId: m.id,
+            modelName: m.name || m.id,
+            isActive,
+          });
+        }
+      }
+      return opts;
+    } catch {
+      return [];
+    }
+  })();
 
   const stopVoiceAiAudio = () => {
     if (voiceAiAudioRef.current) {
@@ -6337,13 +6645,26 @@ I don't see that on the page.`;
     setSpecialistPhase('');
   };
 
-  const sendMessage = async (value = input) => {
+  const sendMessage = async (
+    value = input,
+    sendOpts?: {
+      baseMessagesOverride?: Message[];
+      baseMemoryOverride?: string;
+      regenerateOverride?: RegenerateOverride;
+    },
+  ) => {
     const rawMessage = value.trim();
-    const fileToSend = attachedFile;
+    const fileToSend = sendOpts?.baseMessagesOverride ? null : attachedFile;
 
     if ((!rawMessage && !fileToSend) || loading) return;
 
+    const regen = sendOpts?.regenerateOverride;
+    const baseMessages = sendOpts?.baseMessagesOverride ?? messages;
+    const baseMemory = sendOpts?.baseMemoryOverride ?? smartMemory;
+
     setPaletteTrigger(null);
+    paletteButtonInsertRef.current = null;
+    setEditingUserMsgIndex(null);
 
     // Direct "/run <workflow-name> [optional input]" execution
     const runCommandMatch = rawMessage.match(/^\/run\s+(.+)$/i);
@@ -6381,8 +6702,10 @@ I don't see that on the page.`;
       parsedMentions.cleanedPrompt ||
       (fileToSend ? `Please analyze the attached ${fileToSend.type === 'image' ? 'image' : 'file'}.` : '');
 
-    // Smart Auto-Router classification (when Auto mode is ON and no override pipeline like Deep Research / Image / Automation / Swarm / Commander is active)
+    // Smart Auto-Router classification (skipped when a regenerate specialist override is explicitly chosen)
+    const hasExplicitRegenSpecialist = Boolean(regen?.specialist && regen.specialist !== 'current');
     const shouldAutoRoute =
+      !hasExplicitRegenSpecialist &&
       autoRouteEnabled &&
       !deepResearchEnabled &&
       !imageGenEnabled &&
@@ -6391,22 +6714,60 @@ I don't see that on the page.`;
       !commanderEnabled &&
       !multiChatEnabled;
 
-    const autoRouteDecision: AutoRouteDecision | undefined = shouldAutoRoute
+    const autoRouteDecision: AutoRouteDecision | undefined = hasExplicitRegenSpecialist
+      ? {
+          target:
+            regen?.specialist === 'coder'
+              ? 'coder'
+              : regen?.specialist === 'scholar'
+              ? 'scholar'
+              : regen?.specialist === 'search'
+              ? 'search'
+              : 'general',
+          label: regen?.label || 'Regenerated',
+          reason: `Regenerated with ${regen?.label || regen?.specialist}`,
+        }
+      : shouldAutoRoute
       ? classifyAssistantAutoRoute(message)
       : undefined;
 
-    const effectiveImageGen = imageGenEnabled || autoRouteDecision?.target === 'image';
-    const effectiveWebFetcher = webFetcherEnabled || autoRouteDecision?.target === 'webfetcher';
-    const effectiveScholar = scholarEnabled || autoRouteDecision?.target === 'scholar';
-    const effectiveCoder = coderEnabled || autoRouteDecision?.target === 'coder';
-    const effectiveArchitect = architectEnabled || autoRouteDecision?.target === 'architect';
-    const effectiveDataAnalysis = dataAnalysisEnabled || autoRouteDecision?.target === 'dataAnalyst';
+    const effectiveDeepResearch =
+      regen?.specialist === 'deepResearch'
+        ? true
+        : hasExplicitRegenSpecialist
+        ? false
+        : deepResearchEnabled;
+    const effectiveImageGen =
+      hasExplicitRegenSpecialist ? false : imageGenEnabled || autoRouteDecision?.target === 'image';
+    const effectiveWebFetcher =
+      hasExplicitRegenSpecialist ? false : webFetcherEnabled || autoRouteDecision?.target === 'webfetcher';
+    const effectiveScholar =
+      regen?.specialist === 'scholar'
+        ? true
+        : hasExplicitRegenSpecialist
+        ? false
+        : scholarEnabled || autoRouteDecision?.target === 'scholar';
+    const effectiveCoder =
+      regen?.specialist === 'coder'
+        ? true
+        : hasExplicitRegenSpecialist
+        ? false
+        : coderEnabled || autoRouteDecision?.target === 'coder';
+    const effectiveArchitect =
+      hasExplicitRegenSpecialist ? false : architectEnabled || autoRouteDecision?.target === 'architect';
+    const effectiveDataAnalysis =
+      hasExplicitRegenSpecialist ? false : dataAnalysisEnabled || autoRouteDecision?.target === 'dataAnalyst';
 
-    setAttachedFile(null);
-    setAttachmentError(null);
-    setInput('');
-    if (textareaRef.current) {
-      textareaRef.current.style.height = 'auto';
+    const overrideProviderId = regen?.providerId || activeProviderId;
+    const overrideModelId = regen?.providerId ? (regen.modelId || '') : activeModelId;
+
+    if (!sendOpts?.baseMessagesOverride) {
+      setAttachedFile(null);
+      setAttachmentError(null);
+      setInput('');
+      if (textareaRef.current) {
+        textareaRef.current.style.height = 'auto';
+      }
     }
     setError('');
 
@@ -6434,7 +6795,7 @@ I don't see that on the page.`;
           : undefined,
     };
 
-    const conversationOnlyMessages = messages.filter(
+    const conversationOnlyMessages = baseMessages.filter(
       (item) =>
         item.content.trim() &&
         !(item.role === 'assistant' && item.content.trim() === welcomeMessage.content.trim()),
@@ -6443,9 +6804,17 @@ I don't see that on the page.`;
     const historyForRequest = isFreshChatFirstTurn
       ? []
       : conversationOnlyMessages.slice(-RECENT_MESSAGES);
-    const effectiveSmartMemory = isFreshChatFirstTurn && !manualMemoryEditedRef.current ? '' : smartMemory;
+    const effectiveSmartMemory = isFreshChatFirstTurn && !manualMemoryEditedRef.current ? '' : baseMemory;
 
-    setMessages((current) => [...current, userMessage]);
+    const abortController = new AbortController();
+    activeRequestAbortRef.current = abortController;
+    const requestId = ++activeRequestIdRef.current;
+
+    if (sendOpts?.baseMessagesOverride) {
+      setMessages([...baseMessages, userMessage]);
+    } else {
+      setMessages((current) => [...current, userMessage]);
+    }
     setLoading(true);
     webFetcherCancelledRef.current = false;
 
@@ -6507,8 +6876,8 @@ I don't see that on the page.`;
       return;
     }
 
-    // If Deep Research mode is ON, route directly through JARVIS multi-agent research pipeline (takes top priority)
-    if (deepResearchEnabled) {
+    // If Deep Research mode is ON (or selected in Regenerate), route directly through JARVIS multi-agent research pipeline
+    if (effectiveDeepResearch) {
       console.log('[AI Assistant] Automatic search skipped: Deep Research mode is active (handled by JARVIS pipeline internally)');
       setDeepResearchProgress(10);
       setDeepResearchPhase('Initializing JARVIS research pipeline (Planner formulating strategy)...');
@@ -6529,6 +6898,7 @@ I don't see that on the page.`;
           dataAnalysisEnabled, // chartMode (pass dataAnalysisEnabled if user enabled it)
           false, // imageMode
           (step: JarvisExecutionStep) => {
+            if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) return;
             let pct = 10;
             let label = `${step.name || 'Agent'}: ${step.status === 'running' ? 'Processing...' : 'Completed'}`;
 
@@ -6563,7 +6933,12 @@ I don't see that on the page.`;
           undefined,
           undefined,
           buildActiveSkillsText(),
+          abortController.signal,
         );
+
+        if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+          return;
+        }
 
         const assistantMessage: Message = {
           role: 'assistant',
@@ -6573,6 +6948,7 @@ I don't see that on the page.`;
           searchedWeb: Boolean(result.sources && result.sources.length > 0),
           diagramSvg: result.diagramSvg,
           chartData: result.chartData,
+          autoRouted: autoRouteDecision,
         };
 
         setMessages((current) => {
@@ -6585,7 +6961,7 @@ I don't see that on the page.`;
         }
 
         const updatedConversation = [
-          ...messages,
+          ...baseMessages,
           userMessage,
           assistantMessage,
         ];
@@ -6594,6 +6970,13 @@ I don't see that on the page.`;
           setSmartMemory(newMemory);
         }
       } catch (drErr) {
+        if (
+          abortController.signal.aborted ||
+          activeRequestIdRef.current !== requestId ||
+          (drErr instanceof Error && drErr.name === 'AbortError')
+        ) {
+          return;
+        }
         const errDetail =
           drErr instanceof Error
             ? drErr.message
@@ -6606,9 +6989,12 @@ I don't see that on the page.`;
         setMessages((current) => [...current, assistantMessage]);
         setError(errDetail);
       } finally {
-        setLoading(false);
-        setDeepResearchProgress(0);
-        setDeepResearchPhase('');
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestAbortRef.current = null;
+          setLoading(false);
+          setDeepResearchProgress(0);
+          setDeepResearchPhase('');
+        }
       }
       return;
     }
@@ -7783,9 +8169,12 @@ I don't see that on the page.
       }
 
       try {
+        if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+          return;
+        }
         const currentPermanentMemories = storage.getPermanentMemories();
         const currentLanguage = storage.getAssistantLanguage();
-        const sessionProvider = storage.getProviderForSession(activeProviderId, activeModelId);
+        const sessionProvider = storage.getProviderForSession(overrideProviderId, overrideModelId);
 
         const response = await api.aiChat(
           promptToSend,
@@ -7799,8 +8188,13 @@ I don't see that on the page.
             image: fileToSend?.type === 'image' ? fileToSend.dataUrl : undefined,
             scholarMode: true,
             skillsText: buildActiveSkillsText(),
+            signal: abortController.signal,
           },
         );
+
+        if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+          return;
+        }
 
         const assistantMessage: Message = {
           role: 'assistant',
@@ -7822,7 +8216,7 @@ I don't see that on the page.
         }
 
         const updatedConversation = [
-          ...messages,
+          ...baseMessages,
           userMessage,
           assistantMessage,
         ];
@@ -7831,11 +8225,21 @@ I don't see that on the page.
           setSmartMemory(newMemory);
         }
       } catch (chatErr: unknown) {
-        setError(chatErr instanceof Error ? chatErr.message : 'Scholar assistant failed to generate answer.');
+        const isAborted =
+          abortController.signal.aborted ||
+          activeRequestIdRef.current !== requestId ||
+          (chatErr instanceof DOMException && chatErr.name === 'AbortError') ||
+          (chatErr instanceof Error && chatErr.name === 'AbortError');
+        if (!isAborted) {
+          setError(chatErr instanceof Error ? chatErr.message : 'Scholar assistant failed to generate answer.');
+        }
       } finally {
-        setLoading(false);
-        setSpecialistProgress(0);
-        setSpecialistPhase('');
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestAbortRef.current = null;
+          setLoading(false);
+          setSpecialistProgress(0);
+          setSpecialistPhase('');
+        }
       }
       return;
     }
@@ -7934,6 +8338,7 @@ I don't see that on the page.
           effectiveDataAnalysis,
           false, // imageMode
           (step: JarvisExecutionStep) => {
+            if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) return;
             let pct = 15;
             let label = `${step.name || 'Agent'}: ${step.status === 'running' ? 'Processing...' : 'Completed'}`;
 
@@ -7968,7 +8373,12 @@ I don't see that on the page.
           undefined,
           undefined,
           buildActiveSkillsText(),
+          abortController.signal,
         );
+
+        if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+          return;
+        }
 
         const assistantMessage: Message = {
           role: 'assistant',
@@ -7992,7 +8402,7 @@ I don't see that on the page.
         }
 
         const updatedConversation = [
-          ...messages,
+          ...baseMessages,
           userMessage,
           assistantMessage,
         ];
@@ -8001,6 +8411,13 @@ I don't see that on the page.
           setSmartMemory(newMemory);
         }
       } catch (agentErr) {
+        if (
+          abortController.signal.aborted ||
+          activeRequestIdRef.current !== requestId ||
+          (agentErr instanceof Error && agentErr.name === 'AbortError')
+        ) {
+          return;
+        }
         const errDetail =
           agentErr instanceof Error
             ? agentErr.message
@@ -8013,17 +8430,23 @@ I don't see that on the page.
         setMessages((current) => [...current, assistantMessage]);
         setError(errDetail);
       } finally {
-        setLoading(false);
-        setSpecialistProgress(0);
-        setSpecialistPhase('');
+        if (activeRequestIdRef.current === requestId) {
+          activeRequestAbortRef.current = null;
+          setLoading(false);
+          setSpecialistProgress(0);
+          setSpecialistPhase('');
+        }
       }
       return;
     }
 
     const isWebSearchForced =
-      webSearchEnabled ||
-      parsedMentions.wantsWeb ||
-      autoRouteDecision?.target === 'search';
+      regen?.specialist === 'general'
+        ? false
+        : regen?.specialist === 'search' ||
+          webSearchEnabled ||
+          parsedMentions.wantsWeb ||
+          autoRouteDecision?.target === 'search';
 
     try {
       const currentLanguage = storage.getAssistantLanguage();
@@ -8129,7 +8552,7 @@ I don't see that on the page.
         );
       }
 
-      const sessionProvider = storage.getProviderForSession(activeProviderId, activeModelId);
+      const sessionProvider = storage.getProviderForSession(overrideProviderId, overrideModelId);
 
       const response = await api.aiChat(
         effectiveTurnMessage,
@@ -8145,6 +8568,7 @@ I don't see that on the page.
           extendedSearch: webSearchExtendedEnabled,
           searchMaxResults: webSearchExtendedEnabled ? 20 : 10,
           image: fileToSend?.type === 'image' ? fileToSend.dataUrl : undefined,
+          signal: abortController.signal,
           skillsText: [
             buildActiveSkillsText(),
             ...extraSkillBlocks,
@@ -8155,6 +8579,10 @@ I don't see that on the page.
             .join('\n\n'),
         },
       );
+
+      if (abortController.signal.aborted || activeRequestIdRef.current !== requestId) {
+        return;
+      }
 
       const usedWebSearch =
         !tutorEnabled &&
@@ -8192,7 +8620,7 @@ I don't see that on the page.
       }
 
       const updatedConversation = [
-        ...messages,
+        ...baseMessages,
         userMessage,
         assistantMessage,
       ];
@@ -8203,15 +8631,25 @@ I don't see that on the page.
         setSmartMemory(newMemory);
       }
     } catch (err) {
+      if (
+        abortController.signal.aborted ||
+        activeRequestIdRef.current !== requestId ||
+        (err instanceof Error && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setError(
         err instanceof Error
           ? err.message
           : 'NEXUS AI is temporarily unavailable.',
       );
     } finally {
-      setLoading(false);
-      setSpecialistProgress(0);
-      setSpecialistPhase('');
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestAbortRef.current = null;
+        setLoading(false);
+        setSpecialistProgress(0);
+        setSpecialistPhase('');
+      }
     }
   };
 
@@ -8231,6 +8669,9 @@ I don't see that on the page.
     setCustomFollowUpsMap({});
     setDismissedFollowUpsMap({});
     setTelegramSendState({});
+    setDocSaveState({});
+    setEditingUserMsgIndex(null);
+    setTransformingMsgIndex(null);
     setError('');
     setShowClearConfirm(false);
     if (textareaRef.current) {
@@ -8428,6 +8869,18 @@ I don't see that on the page.
     setActiveProviderId(session.providerId || 'existing');
     setActiveModelId(session.modelId || '');
 
+    if (activeRequestAbortRef.current) {
+      activeRequestIdRef.current += 1;
+      try {
+        activeRequestAbortRef.current.abort();
+      } catch {
+        // Ignore
+      }
+      activeRequestAbortRef.current = null;
+      setLoading(false);
+      setSpecialistProgress(0);
+      setSpecialistPhase('');
+    }
     setError('');
     setWebFetcherList([]);
     setWebFetcherOriginalRequest('');
@@ -8439,6 +8892,9 @@ I don't see that on the page.
     setCustomFollowUpsMap({});
     setDismissedFollowUpsMap({});
     setTelegramSendState({});
+    setDocSaveState({});
+    setEditingUserMsgIndex(null);
+    setTransformingMsgIndex(null);
     setSessions(loadChatSessions());
     setHistoryOpen(false);
     setBottomHistoryOpen(false);
@@ -10167,81 +10623,67 @@ I don't see that on the page.
                           </div>
                         )}
 
-                        <div
-                          className={`relative overflow-hidden leading-relaxed break-words whitespace-pre-wrap transition-all ${
-                            theme === 'classic'
-                              ? 'px-4 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-950/90 to-blue-950/90 text-[14.5px] border border-cyan-500/45 shadow-[0_0_18px_rgba(6,182,212,0.2)]'
-                              : theme === 'fulldark'
-                              ? 'px-5 py-3 rounded-[24px] bg-[#212121] text-[15px] border border-[#383838] shadow-[0_0_16px_rgba(168,85,247,0.14)]'
-                              : 'px-4 py-2.5 rounded-2xl bg-[#27272a] text-[14.5px] border border-zinc-700/75 shadow-[0_0_16px_rgba(56,189,248,0.14)]'
-                          }`}
-                        >
-                          {/* Subtle Graphic Laser Sweep along User Query Bubble */}
-                          <div className="mc-laser-line" aria-hidden="true" />
-                          <div className="relative z-10 flex items-start gap-2">
-                            <svg
-                              width="14"
-                              height="14"
-                              viewBox="0 0 16 16"
-                              className="shrink-0 mt-1 overflow-visible"
-                              aria-hidden="true"
+                        {editingUserMsgIndex === index ? (
+                          <InlineUserMessageEditor
+                            initialText={message.content}
+                            theme={theme}
+                            disabled={loading}
+                            onCancel={() => setEditingUserMsgIndex(null)}
+                            onSaveAndResend={(newText) => handleEditAndResendUserMessage(index, newText)}
+                          />
+                        ) : (
+                          <>
+                            <div
+                              className={`relative overflow-hidden leading-relaxed break-words whitespace-pre-wrap transition-all ${
+                                theme === 'classic'
+                                  ? 'px-4 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-950/90 to-blue-950/90 text-[14.5px] border border-cyan-500/45 shadow-[0_0_18px_rgba(6,182,212,0.2)]'
+                                  : theme === 'fulldark'
+                                  ? 'px-5 py-3 rounded-[24px] bg-[#212121] text-[15px] border border-[#383838] shadow-[0_0_16px_rgba(168,85,247,0.14)]'
+                                  : 'px-4 py-2.5 rounded-2xl bg-[#27272a] text-[14.5px] border border-zinc-700/75 shadow-[0_0_16px_rgba(56,189,248,0.14)]'
+                              }`}
                             >
-                              <circle
-                                cx="8"
-                                cy="8"
-                                r="6.2"
-                                fill="none"
-                                stroke="#00f0ff"
-                                strokeWidth="1.3"
-                                strokeDasharray="3.5 2"
-                                className="mc-orbit-cw"
-                              />
-                              <circle cx="8" cy="8" r="2.4" fill="#ec4899" />
-                            </svg>
-                            <span className="font-semibold ai-user-query-gradient">
-                              {message.content}
-                            </span>
-                          </div>
-                        </div>
+                              {/* Subtle Graphic Laser Sweep along User Query Bubble */}
+                              <div className="mc-laser-line" aria-hidden="true" />
+                              <div className="relative z-10 flex items-start gap-2">
+                                <svg
+                                  width="14"
+                                  height="14"
+                                  viewBox="0 0 16 16"
+                                  className="shrink-0 mt-1 overflow-visible"
+                                  aria-hidden="true"
+                                >
+                                  <circle
+                                    cx="8"
+                                    cy="8"
+                                    r="6.2"
+                                    fill="none"
+                                    stroke="#00f0ff"
+                                    strokeWidth="1.3"
+                                    strokeDasharray="3.5 2"
+                                    className="mc-orbit-cw"
+                                  />
+                                  <circle cx="8" cy="8" r="2.4" fill="#ec4899" />
+                                </svg>
+                                <span className="font-semibold ai-user-query-gradient">
+                                  {message.content}
+                                </span>
+                              </div>
+                            </div>
 
-                        {/* User Message Action Toolbar (Copy & Delete) */}
-                        <div
-                          className={`flex items-center gap-1.5 opacity-70 group-hover/user:opacity-100 transition-opacity text-xs ${
-                            theme === 'fulldark' ? 'text-[#888]' : 'text-zinc-400'
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleCopyText(message.content, index)}
-                            className={`p-1 rounded-md transition-colors ${
-                              theme === 'fulldark'
-                                ? 'hover:text-white hover:bg-[#282828]'
-                                : 'hover:text-zinc-200 hover:bg-zinc-800'
-                            }`}
-                            title="Copy prompt"
-                            aria-label="Copy prompt"
-                          >
-                            {copiedIndex === index ? (
-                              <Check size={12} className="text-emerald-400" />
-                            ) : (
-                              <Copy size={12} />
-                            )}
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteMessage(index)}
-                            className={`p-1 rounded-md transition-colors ${
-                              theme === 'fulldark'
-                                ? 'hover:text-red-400 hover:bg-red-500/10'
-                                : 'hover:text-red-400 hover:bg-red-500/10'
-                            }`}
-                            title="Delete this prompt"
-                            aria-label="Delete prompt"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
+                            {/* User Message Action Toolbar (Edit & Resend, Copy, Delete) */}
+                            <UserMessageActionsBar
+                              theme={theme}
+                              copied={copiedIndex === index}
+                              disabled={loading}
+                              onEdit={() => {
+                                playTapSound();
+                                setEditingUserMsgIndex(index);
+                              }}
+                              onCopy={() => handleCopyText(message.content, index)}
+                              onDelete={() => handleDeleteMessage(index)}
+                            />
+                          </>
+                        )}
                       </div>
                     ) : (
                       /* Assistant Message */
@@ -11391,163 +11833,35 @@ I don't see that on the page.
                           </div>
                         )}
 
-                        {/* Message Action Toolbar (Only for standard non-MultiChat messages; MultiChat personas have individual toolbars) */}
-                        {(!message.multiChatResponses || message.multiChatResponses.length === 0) && (
-                          <div
-                            className={`flex items-center gap-1.5 pt-1 opacity-70 group-hover:opacity-100 transition-opacity flex-wrap ${
-                              theme === 'fulldark' ? 'text-[#888]' : 'text-zinc-400'
-                            }`}
-                          >
-                            {/* Universal Copy Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleCopyText(message.content, index)}
-                              className={`p-1.5 rounded-md transition-colors flex items-center gap-1 text-xs ${
-                                theme === 'fulldark'
-                                  ? 'hover:text-white hover:bg-[#282828]'
-                                  : 'hover:text-zinc-200 hover:bg-zinc-800'
-                              }`}
-                              title="Universal Copy response"
-                            >
-                              {copiedIndex === index ? (
-                                <>
-                                  <Check size={13} className="text-emerald-400" />
-                                  <span className="text-[11px] text-emerald-400 font-medium">Copied</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={13} />
-                                </>
-                              )}
-                            </button>
-
-                            {/* Universal Edge TTS Speaker Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleEdgeTtsSpeak(message.content, index)}
-                              disabled={edgeTtsLoadingIndex === index}
-                              className={`p-1.5 rounded-md transition-colors flex items-center gap-1 text-xs ${
-                                edgeTtsPlayingIndex === index
-                                  ? 'text-purple-400 bg-purple-500/15'
-                                  : theme === 'fulldark'
-                                  ? 'hover:text-white hover:bg-[#282828]'
-                                  : 'hover:text-zinc-200 hover:bg-zinc-800'
-                              }`}
-                              title={
-                                edgeTtsLoadingIndex === index
-                                  ? 'Synthesizing Edge TTS Neural voice...'
-                                  : edgeTtsPlayingIndex === index
-                                  ? 'Stop Edge TTS playback'
-                                  : 'Play Neural Voice (Edge TTS)'
-                              }
-                            >
-                              {edgeTtsLoadingIndex === index ? (
-                                <Loader2 size={13} className="animate-spin text-purple-400" />
-                              ) : edgeTtsPlayingIndex === index ? (
-                                <Radio size={13} className="animate-pulse text-purple-400" />
-                              ) : (
-                                <Radio size={13} />
-                              )}
-                            </button>
-
-                            {/* Browser Voice Speaker Fallback */}
-                            <button
-                              type="button"
-                              onClick={() => toggleBrowserSpeak(message.content, index)}
-                              className={`p-1.5 rounded-md transition-colors ${
-                                speakingIndex === index
-                                  ? 'text-cyan-400 bg-cyan-500/10'
-                                  : theme === 'fulldark'
-                                  ? 'hover:text-white hover:bg-[#282828]'
-                                  : 'hover:text-zinc-200 hover:bg-zinc-800'
-                              }`}
-                              title={speakingIndex === index ? 'Stop voice' : 'Read aloud (Browser)'}
-                            >
-                              {speakingIndex === index ? (
-                                <VolumeX size={13} />
-                              ) : (
-                                <Volume2 size={13} />
-                              )}
-                            </button>
-
-                            {/* Open in Live AI Canvas Studio Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenCanvasForMessage(index)}
-                              className={`p-1.5 rounded-md transition-colors flex items-center gap-1 text-xs ${
-                                theme === 'fulldark'
-                                  ? 'hover:text-cyan-300 hover:bg-[#282828]'
-                                  : 'hover:text-cyan-300 hover:bg-zinc-800'
-                              }`}
-                              title="Open in Live AI Canvas & Interactive Artifact Studio"
-                              aria-label="Open in Live AI Canvas Studio"
-                            >
-                              <Code2 size={13} />
-                            </button>
-
-                            {/* One-Click Send to Telegram Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleSendMessageToTelegram(message.content, index)}
-                              disabled={telegramSendState[index] === 'sending'}
-                              className={`px-2 py-1.5 min-h-[32px] sm:min-h-[26px] rounded-md transition-colors flex items-center gap-1 text-xs cursor-pointer disabled:opacity-60 ${
-                                telegramSendState[index] === 'sent'
-                                  ? 'text-emerald-400 bg-emerald-500/10'
-                                  : telegramSendState[index] === 'error'
-                                  ? 'text-amber-400 bg-amber-500/10'
-                                  : theme === 'fulldark'
-                                  ? 'hover:text-sky-300 hover:bg-[#282828]'
-                                  : 'hover:text-sky-300 hover:bg-zinc-800'
-                              }`}
-                              title={
-                                telegramSendState[index] === 'sending'
-                                  ? 'Sending answer to Telegram...'
-                                  : telegramSendState[index] === 'sent'
-                                  ? 'Sent to Telegram'
-                                  : telegramSendState[index] === 'error'
-                                  ? 'Telegram delivery failed — check connection on Telegram page'
-                                  : 'Send this answer to your connected Telegram bot'
-                              }
-                              aria-label="Send to Telegram"
-                            >
-                              {telegramSendState[index] === 'sending' ? (
-                                <>
-                                  <Loader2 size={13} className="animate-spin text-sky-400" />
-                                  <span className="text-[11px] font-medium text-sky-300 whitespace-nowrap">Sending…</span>
-                                </>
-                              ) : telegramSendState[index] === 'sent' ? (
-                                <>
-                                  <Check size={13} className="text-emerald-400" />
-                                  <span className="text-[11px] font-medium text-emerald-400 whitespace-nowrap">Sent</span>
-                                </>
-                              ) : telegramSendState[index] === 'error' ? (
-                                <>
-                                  <AlertCircle size={13} className="text-amber-400" />
-                                  <span className="text-[11px] font-medium text-amber-400 whitespace-nowrap">Retry</span>
-                                </>
-                              ) : (
-                                <>
-                                  <Send size={12.5} />
-                                  <span className="text-[11px] hidden sm:inline whitespace-nowrap">Telegram</span>
-                                </>
-                              )}
-                            </button>
-
-                            {/* Delete Answer Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteMessage(index)}
-                              className={`p-1.5 rounded-md transition-colors flex items-center gap-1 text-xs ${
-                                theme === 'fulldark'
-                                  ? 'hover:text-red-400 hover:bg-red-500/10'
-                                  : 'hover:text-red-400 hover:bg-red-500/10'
-                              }`}
-                              title="Delete this answer"
-                              aria-label="Delete answer"
-                            >
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
+                        {/* Message Action Toolbar (Lifecycle Controls: Copy, Regenerate, Quick Transform, Save @doc, Fork, TTS, Canvas, Telegram, Delete) */}
+                        {(!message.multiChatResponses || message.multiChatResponses.length === 0) &&
+                          !(index === 0 && message.content.trim() === welcomeMessage.content.trim()) && (
+                          <AssistantReplyActionsBar
+                            theme={theme}
+                            loading={loading}
+                            canRegenerate={messages.slice(0, index).some((m) => m.role === 'user')}
+                            copied={copiedIndex === index}
+                            edgeTtsLoading={edgeTtsLoadingIndex === index}
+                            edgeTtsPlaying={edgeTtsPlayingIndex === index}
+                            browserSpeaking={speakingIndex === index}
+                            telegramState={telegramSendState[index] || 'idle'}
+                            docSaveState={docSaveState[index] || 'idle'}
+                            transforming={transformingMsgIndex === index}
+                            transformLabel={message.transformLabel}
+                            hasOriginalContent={Boolean(message.originalContent)}
+                            modelOptions={availableModelOptions}
+                            onCopy={() => handleCopyText(message.content, index)}
+                            onRegenerate={(override) => handleRegenerateAssistantMessage(index, override)}
+                            onQuickTransform={(kind, lang) => handleQuickTransformReply(index, kind, lang)}
+                            onRestoreOriginal={() => handleRestoreOriginalReply(index)}
+                            onForkChat={() => handleForkChatFromMessage(index)}
+                            onSaveToDocLibrary={() => handleSaveReplyToDocumentLibrary(message.content, index)}
+                            onEdgeTtsSpeak={() => handleEdgeTtsSpeak(message.content, index)}
+                            onBrowserSpeak={() => toggleBrowserSpeak(message.content, index)}
+                            onOpenCanvas={() => handleOpenCanvasForMessage(index)}
+                            onSendToTelegram={() => handleSendMessageToTelegram(message.content, index)}
+                            onDelete={() => handleDeleteMessage(index)}
+                          />
                         )}
 
                         {/* Smart Follow-Up Suggestions (One-Tap Deep Dive Chips) */}
@@ -12287,6 +12601,7 @@ I don't see that on the page.
 
               <textarea
                 ref={textareaRef}
+                data-palette-input="true"
                 value={input}
                 onChange={handleInputChange}
                 onSelect={(e) => {
@@ -13571,11 +13886,13 @@ I don't see that on the page.
                   </span>
                 </button>
 
-                {/* Quick "/" Slash & "@" Mention Triggers (Mobile & Desktop 1-tap access) */}
+                {/* Quick "/" Slash & "@" Mention Triggers (Mobile & Desktop 1-tap access without keyboard flicker) */}
                 <button
                   type="button"
+                  data-palette-trigger-btn="true"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleTriggerPaletteButton('/')}
-                  className={`text-[11px] sm:text-xs px-2 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border border-transparent font-mono transition-all flex items-center shrink-0 cursor-pointer ${
+                  className={`text-[11px] sm:text-xs px-2.5 sm:px-2 py-1.5 min-h-[38px] min-w-[36px] sm:min-h-[28px] sm:min-w-0 rounded-lg border border-transparent font-mono transition-all flex items-center justify-center shrink-0 cursor-pointer ${
                     paletteTrigger?.kind === 'slash'
                       ? 'bg-zinc-800 text-cyan-300 border-cyan-500/40'
                       : theme === 'fulldark'
@@ -13589,8 +13906,10 @@ I don't see that on the page.
                 </button>
                 <button
                   type="button"
+                  data-palette-trigger-btn="true"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleTriggerPaletteButton('@')}
-                  className={`text-[11px] sm:text-xs px-2 py-1.5 min-h-[34px] sm:min-h-0 rounded-lg border border-transparent font-mono transition-all flex items-center shrink-0 cursor-pointer ${
+                  className={`text-[11px] sm:text-xs px-2.5 sm:px-2 py-1.5 min-h-[38px] min-w-[36px] sm:min-h-[28px] sm:min-w-0 rounded-lg border border-transparent font-mono transition-all flex items-center justify-center shrink-0 cursor-pointer ${
                     paletteTrigger?.kind === 'mention'
                       ? 'bg-zinc-800 text-amber-300 border-amber-500/40'
                       : theme === 'fulldark'
@@ -13776,45 +14095,57 @@ I don't see that on the page.
                 )}
               </div>
 
-              {/* Right: Send Button */}
-              <div className="flex items-center gap-2">
-                <button
-                  type="submit"
-                  disabled={(!input.trim() && !attachedFile) || loading}
-                  className={`w-8 h-8 rounded-full flex items-center justify-center transition-all ${
-                    (input.trim() || attachedFile) && !loading
-                      ? theme === 'classic'
-                        ? 'bg-gradient-to-br from-cyan-400 to-blue-600 text-slate-950 hover:from-cyan-300 hover:to-blue-500 shadow-[0_0_18px_rgba(6,182,212,0.75)] cursor-pointer scale-105'
+              {/* Right: Stop Generation (when loading) or Send Button */}
+              <div className="flex items-center gap-2 shrink-0">
+                {loading ? (
+                  <button
+                    type="button"
+                    onClick={handleStopGeneration}
+                    className="w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center bg-rose-500/20 text-rose-300 border border-rose-500/50 hover:bg-rose-500 hover:text-white transition-all cursor-pointer active:scale-95 shadow-[0_0_16px_rgba(244,63,94,0.3)]"
+                    title="Stop generating"
+                    aria-label="Stop generating"
+                  >
+                    <Square size={13} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!input.trim() && !attachedFile}
+                    className={`w-10 h-10 sm:w-8 sm:h-8 rounded-full flex items-center justify-center transition-all ${
+                      input.trim() || attachedFile
+                        ? theme === 'classic'
+                          ? 'bg-gradient-to-br from-cyan-400 to-blue-600 text-slate-950 hover:from-cyan-300 hover:to-blue-500 shadow-[0_0_18px_rgba(6,182,212,0.75)] cursor-pointer scale-105'
+                          : theme === 'fulldark'
+                          ? 'bg-white text-black hover:bg-neutral-200 shadow-[0_0_16px_rgba(255,255,255,0.55)] cursor-pointer scale-105'
+                          : deepResearchEnabled
+                          ? 'bg-gradient-to-br from-emerald-400 to-teal-600 text-white hover:from-emerald-300 hover:to-teal-500 cursor-pointer shadow-[0_0_18px_rgba(16,185,129,0.7)] scale-105'
+                          : imageGenEnabled
+                          ? 'bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white hover:from-purple-400 hover:to-fuchsia-500 cursor-pointer shadow-[0_0_18px_rgba(168,85,247,0.7)] scale-105'
+                          : tutorEnabled
+                          ? 'bg-gradient-to-br from-lime-400 to-emerald-500 text-[#08120a] hover:from-lime-300 hover:to-emerald-400 cursor-pointer shadow-[0_0_18px_rgba(132,204,22,0.7)] scale-105'
+                          : interviewEnabled
+                          ? 'bg-gradient-to-br from-fuchsia-500 to-pink-500 text-white hover:from-fuchsia-400 hover:to-pink-400 cursor-pointer shadow-[0_0_18px_rgba(217,70,239,0.7)] scale-105'
+                          : automationEnabled
+                          ? 'bg-gradient-to-br from-cyan-400 to-teal-500 text-[#041316] hover:from-cyan-300 hover:to-teal-400 cursor-pointer shadow-[0_0_18px_rgba(34,211,238,0.7)] scale-105'
+                          : 'bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 text-white hover:brightness-110 cursor-pointer shadow-[0_0_18px_rgba(99,102,241,0.65)] scale-105'
+                        : theme === 'classic'
+                        ? 'bg-cyan-950/40 text-cyan-700 cursor-not-allowed opacity-50 border border-cyan-500/10'
                         : theme === 'fulldark'
-                        ? 'bg-white text-black hover:bg-neutral-200 shadow-[0_0_16px_rgba(255,255,255,0.55)] cursor-pointer scale-105'
-                        : deepResearchEnabled
-                        ? 'bg-gradient-to-br from-emerald-400 to-teal-600 text-white hover:from-emerald-300 hover:to-teal-500 cursor-pointer shadow-[0_0_18px_rgba(16,185,129,0.7)] scale-105'
-                        : imageGenEnabled
-                        ? 'bg-gradient-to-br from-purple-500 to-fuchsia-600 text-white hover:from-purple-400 hover:to-fuchsia-500 cursor-pointer shadow-[0_0_18px_rgba(168,85,247,0.7)] scale-105'
-                        : tutorEnabled
-                        ? 'bg-gradient-to-br from-lime-400 to-emerald-500 text-[#08120a] hover:from-lime-300 hover:to-emerald-400 cursor-pointer shadow-[0_0_18px_rgba(132,204,22,0.7)] scale-105'
-                        : interviewEnabled
-                        ? 'bg-gradient-to-br from-fuchsia-500 to-pink-500 text-white hover:from-fuchsia-400 hover:to-pink-400 cursor-pointer shadow-[0_0_18px_rgba(217,70,239,0.7)] scale-105'
-                        : automationEnabled
-                        ? 'bg-gradient-to-br from-cyan-400 to-teal-500 text-[#041316] hover:from-cyan-300 hover:to-teal-400 cursor-pointer shadow-[0_0_18px_rgba(34,211,238,0.7)] scale-105'
-                        : 'bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-500 text-white hover:brightness-110 cursor-pointer shadow-[0_0_18px_rgba(99,102,241,0.65)] scale-105'
-                      : theme === 'classic'
-                      ? 'bg-cyan-950/40 text-cyan-700 cursor-not-allowed opacity-50 border border-cyan-500/10'
-                      : theme === 'fulldark'
-                      ? 'bg-[#333333] text-[#737373] cursor-not-allowed opacity-50'
-                      : 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
-                  }`}
-                  aria-label="Send message"
-                >
-                  <Send size={14} className="translate-x-px" />
-                </button>
+                        ? 'bg-[#333333] text-[#737373] cursor-not-allowed opacity-50'
+                        : 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-50'
+                    }`}
+                    aria-label="Send message"
+                  >
+                    <Send size={14} className="translate-x-px" />
+                  </button>
+                )}
               </div>
             </div>
           </form>
           </div>
 
-          {/* Subtext info */}
-          <div className="text-center pt-2 pb-0.5 text-[11px] text-zinc-500 flex items-center justify-center gap-2 flex-wrap select-none">
+          {/* Subtext info with mobile safe-area inset */}
+          <div className="text-center pt-2 pb-[max(0.125rem,env(safe-area-inset-bottom))] text-[11px] text-zinc-500 flex items-center justify-center gap-2 flex-wrap select-none">
             <button
               type="button"
               onClick={() => scrollToTop('smooth')}
