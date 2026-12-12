@@ -53,7 +53,7 @@ import {
   Database,
 } from 'lucide-react';
 import { Haptics, ImpactStyle } from '@capacitor/haptics';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '@/services/api';
 import { storage, DEFAULT_COMMANDER_CONFIG, getAssistantThinkingEffort, setAssistantThinkingEffort, MAX_ENABLED_SKILLS } from '@/lib/storage';
 import { buildActiveSkillsText, estimateTokens } from '@/lib/skills';
@@ -1754,6 +1754,7 @@ function AssistantImageCard({
 
 export function AssistantPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [messages, setMessages] = useState<Message[]>(loadMessages);
   const [sessions, setSessions] = useState<ArchivedChatSession[]>(() => initializeAndDeduplicateSessions());
   const [activeSessionId, setActiveSessionId] = useState<string>(() => loadActiveSessionId());
@@ -6190,6 +6191,12 @@ Example: [{"label":"How does X handle Y at scale?","prompt":"How does X handle Y
       setPaletteTrigger(null);
       setPaletteSelectedIndex(0);
 
+      if (item.actionType === 'navigate' && item.actionKey) {
+        setInput('');
+        navigate(item.actionKey);
+        return;
+      }
+
       if (item.actionType === 'workflow' && item.workflow) {
         void executeSavedWorkflowInChat(item.workflow);
         return;
@@ -8900,6 +8907,45 @@ I don't see that on the page.
     setBottomHistoryOpen(false);
     setDeletingSessionId(null);
   };
+
+  // Handle OmniMemory deep-link query parameters (?session=, ?memoryPrompt=, ?openCanvas=)
+  useEffect(() => {
+    const sessionParam = searchParams.get('session');
+    const memoryPromptParam = searchParams.get('memoryPrompt');
+    const openCanvasParam = searchParams.get('openCanvas');
+
+    if (!sessionParam && !memoryPromptParam && !openCanvasParam) return;
+
+    const nextParams = new URLSearchParams(searchParams);
+
+    if (sessionParam) {
+      const targetSession = loadChatSessions().find((s) => s.id === sessionParam);
+      if (targetSession && targetSession.id !== activeSessionIdRef.current) {
+        handleSelectSession(targetSession);
+      }
+      nextParams.delete('session');
+    }
+
+    if (memoryPromptParam && memoryPromptParam.trim()) {
+      setInput(memoryPromptParam.trim());
+      nextParams.delete('memoryPrompt');
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          adjustTextareaHeight();
+        }
+      });
+    }
+
+    if (openCanvasParam) {
+      setActiveCanvasArtifactId(openCanvasParam);
+      setCanvasOpen(true);
+      nextParams.delete('openCanvas');
+    }
+
+    setSearchParams(nextParams, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchParams]);
 
   const handleConfirmDeleteSession = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();

@@ -1,6 +1,7 @@
 import {
   Bookmark,
   Bot,
+  Brain,
   ChevronDown,
   ChevronUp,
   CloudSun,
@@ -29,6 +30,7 @@ import { playTapSound } from '@/lib/audio';
 const navItems = [
   { to: '/', label: 'Overview', icon: Home },
   { to: '/jarvis', label: '🤖 JARVIS', icon: Bot },
+  { to: '/recall', label: 'OMNIMEMORY', icon: Brain },
   { to: '/multi-chat', label: '💬 Multi Chat', icon: MessagesSquare },
   { to: '/parallax', label: '🌀 Parallax', icon: Network },
   { to: '/search', label: 'Web Search', icon: Search },

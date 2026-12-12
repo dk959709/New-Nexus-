@@ -16,6 +16,7 @@ const TelegramPage = lazy(() => import('@/pages/TelegramPage').then((m) => ({ de
 const NewsPage = lazy(() => import('@/pages/NewsPage').then((m) => ({ default: m.NewsPage })));
 const SavedPage = lazy(() => import('@/pages/SavedPage').then((m) => ({ default: m.SavedPage })));
 const WorkflowsPage = lazy(() => import('@/pages/WorkflowsPage').then((m) => ({ default: m.WorkflowsPage })));
+const RecallPage = lazy(() => import('@/pages/RecallPage').then((m) => ({ default: m.RecallPage })));
 
 function PageLoadingFallback() {
   return (
@@ -34,6 +35,14 @@ export default function App() {
           <Route element={<Layout />}>
             <Route path="/" element={<HomePage />} />
             <Route path="/jarvis" element={<JarvisPage />} />
+            <Route
+              path="/recall"
+              element={
+                <Suspense fallback={<PageLoadingFallback />}>
+                  <RecallPage />
+                </Suspense>
+              }
+            />
             <Route path="/multi-chat" element={<MultiChatPage />} />
             <Route path="/parallax" element={<ParallaxPage />} />
             <Route path="/search" element={<SearchPage />} />

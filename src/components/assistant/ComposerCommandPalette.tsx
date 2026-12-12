@@ -52,7 +52,8 @@ export interface PaletteItem {
     | 'mention-memory'
     | 'mention-skill-all'
     | 'mention-skill-specific'
-    | 'mention-web';
+    | 'mention-web'
+    | 'navigate';
   actionKey: string;
   workflow?: Workflow;
   document?: LibraryDocument;
@@ -452,6 +453,17 @@ export function buildPaletteItems({
         icon: <Database size={14} className="text-amber-400" />,
         actionType: 'toggle',
         actionKey: 'knowledgeBase',
+      },
+      {
+        id: 'slash-recall',
+        kind: 'slash',
+        group: 'Quick Toggles',
+        command: '/recall',
+        label: 'OmniMemory Recall',
+        description: 'Search across JARVIS, Assistant, MultiChat, Documents, Saved & Images',
+        icon: <Brain size={14} className="text-cyan-400" />,
+        actionType: 'navigate',
+        actionKey: '/recall',
       },
     ];
 

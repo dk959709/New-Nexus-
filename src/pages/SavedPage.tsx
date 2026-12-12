@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   BarChart3,
   Bookmark,
@@ -12,7 +12,7 @@ import {
   Trash2,
   Zap,
 } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   JarvisSvgDiagram,
   JarvisChartCard,
@@ -37,11 +37,34 @@ function PageIntro({ eyebrow, title, description }: { eyebrow: string; title: st
 }
 
 export function SavedPage() {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [items, setItems] = useState(storage.getSaved());
   const [filter, setFilter] = useState<'all' | 'jarvis' | 'diagram' | 'chart' | 'other'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [synthRawViewMap, setSynthRawViewMap] = useState<Record<string, boolean>>({});
   const [copiedSynthId, setCopiedSynthId] = useState<string | null>(null);
+  const [highlightedId, setHighlightedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const targetId = searchParams.get('highlight');
+    if (!targetId) return;
+    setFilter('all');
+    setHighlightedId(targetId);
+    const next = new URLSearchParams(searchParams);
+    next.delete('highlight');
+    setSearchParams(next, { replace: true });
+    const scrollTimer = window.setTimeout(() => {
+      const el = document.getElementById(`saved-${targetId}`);
+      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedId((prev) => (prev === targetId ? null : prev));
+    }, 3600);
+    return () => {
+      window.clearTimeout(scrollTimer);
+      window.clearTimeout(clearTimer);
+    };
+  }, [searchParams, setSearchParams]);
 
   const { synthesisTheme, toggleSynthesisTheme } = useJarvisSynthesisTheme();
   const { edgeTtsLoadingId, edgeTtsPlayingId, handleEdgeTtsSpeak } = useEdgeTts();
@@ -213,7 +236,10 @@ export function SavedPage() {
               return (
                 <div
                   key={item.id}
-                  className="w-full rounded-2xl p-5 sm:p-6 mb-5 bg-gradient-to-b from-[#181104]/85 via-[#0e0c06]/90 to-[#050402]/95 border border-amber-500/25 shadow-[0_8px_32px_-4px_rgba(0,0,0,0.55),0_0_18px_rgba(245,158,11,0.12),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all"
+                  id={`saved-${item.id}`}
+                  className={`w-full rounded-2xl p-5 sm:p-6 mb-5 bg-gradient-to-b from-[#181104]/85 via-[#0e0c06]/90 to-[#050402]/95 border border-amber-500/25 shadow-[0_8px_32px_-4px_rgba(0,0,0,0.55),0_0_18px_rgba(245,158,11,0.12),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all ${
+                    highlightedId === item.id ? 'ring-2 ring-cyan-400/80' : ''
+                  }`}
                 >
                   {/* Top Bar */}
                   <div className="flex items-center justify-between flex-wrap gap-2 pb-3 mb-3 border-b border-amber-500/15">
@@ -282,7 +308,10 @@ export function SavedPage() {
               return (
                 <div
                   key={item.id}
-                  className="w-full rounded-2xl p-5 sm:p-6 mb-5 bg-gradient-to-b from-[#081828]/85 via-[#0a122e]/90 to-[#040814]/95 border border-sky-500/25 shadow-[0_8px_32px_-4px_rgba(0,0,0,0.55),0_0_18px_rgba(56,189,248,0.12),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all"
+                  id={`saved-${item.id}`}
+                  className={`w-full rounded-2xl p-5 sm:p-6 mb-5 bg-gradient-to-b from-[#081828]/85 via-[#0a122e]/90 to-[#040814]/95 border border-sky-500/25 shadow-[0_8px_32px_-4px_rgba(0,0,0,0.55),0_0_18px_rgba(56,189,248,0.12),inset_0_1px_0_rgba(255,255,255,0.06)] backdrop-blur-xl transition-all ${
+                    highlightedId === item.id ? 'ring-2 ring-cyan-400/80' : ''
+                  }`}
                 >
                   {/* Top Bar */}
                   <div className="flex items-center justify-between flex-wrap gap-2 pb-3 mb-3 border-b border-sky-500/15">
@@ -376,11 +405,12 @@ export function SavedPage() {
               return (
                 <div
                   key={item.id}
+                  id={`saved-${item.id}`}
                   className={`w-full relative rounded-2xl p-5 sm:p-6 mb-4 transition-all duration-300 overflow-hidden ${
                     synthesisTheme === 'black'
                       ? 'jarvis-synthesis-black-card'
                       : 'jarvis-synthesis-glow-card backdrop-blur-xl'
-                  }`}
+                  } ${highlightedId === item.id ? 'ring-2 ring-cyan-400/80' : ''}`}
                 >
                   {/* Subtle Sci-Fi Corner Brackets */}
                   <JarvisCornerBrackets
@@ -644,7 +674,11 @@ export function SavedPage() {
             }
 
             return (
-              <div className="saved-item" key={item.id}>
+              <div
+                className={`saved-item ${highlightedId === item.id ? 'ring-2 ring-cyan-400/80 rounded-xl' : ''}`}
+                key={item.id}
+                id={`saved-${item.id}`}
+              >
                 <div>
                   <span className="eyebrow">{item.type}</span>
                   <h2>{item.title}</h2>

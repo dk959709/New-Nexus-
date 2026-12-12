@@ -194,9 +194,10 @@ export function JarvisChat({
     onThemeChange?.(newTheme);
   };
 
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const [query, setQuery] = useState('');
+  const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [deepResearch, setDeepResearch] = useState(() => {
     const deepParam = searchParams.get('deep');
     if (deepParam === 'true') return true;
@@ -691,6 +692,34 @@ export function JarvisChat({
   );
 
   useEffect(() => {
+    const prefillParam = searchParams.get('prefill');
+    if (prefillParam && prefillParam.trim()) {
+      setQuery(prefillParam.trim());
+      const next = new URLSearchParams(searchParams);
+      next.delete('prefill');
+      setSearchParams(next, { replace: true });
+      return;
+    }
+
+    const highlightParam = searchParams.get('highlight');
+    if (highlightParam && highlightParam.trim()) {
+      const targetId = highlightParam.trim();
+      setHighlightedMsgId(targetId);
+      const next = new URLSearchParams(searchParams);
+      next.delete('highlight');
+      setSearchParams(next, { replace: true });
+      window.setTimeout(() => {
+        const el = document.getElementById(`jarvis-msg-${targetId}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }, 120);
+      window.setTimeout(() => {
+        setHighlightedMsgId((prev) => (prev === targetId ? null : prev));
+      }, 3600);
+      return;
+    }
+
     if (initialHandledRef.current) return;
     initialHandledRef.current = true;
 
@@ -698,7 +727,7 @@ export function JarvisChat({
     if (urlQuery && urlQuery.trim()) {
       handleSend(urlQuery.trim());
     }
-  }, [searchParams, handleSend]);
+  }, [searchParams, setSearchParams, handleSend]);
 
   // Text-To-Speech Synthesis with persistent ref and replay fix
   const toggleSpeak = useCallback(
@@ -1216,7 +1245,15 @@ export function JarvisChat({
           });
 
           return (
-            <div key={msg.id} className="jarvis-message-item flex flex-col gap-3 w-full">
+            <div
+              key={msg.id}
+              id={`jarvis-msg-${msg.id}`}
+              className={`jarvis-message-item flex flex-col gap-3 w-full rounded-2xl transition-all duration-500 ${
+                highlightedMsgId === msg.id
+                  ? 'ring-2 ring-cyan-400/70 bg-cyan-500/[0.06] p-2 -mx-2'
+                  : ''
+              }`}
+            >
               {/* ---------------------------------------------------- */}
               {/* 1. USER MESSAGE (RIGHT ALIGNED BUBBLE --j-high)      */}
               {/* ---------------------------------------------------- */}

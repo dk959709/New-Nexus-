@@ -13,4 +13,4 @@ export { TelegramPage } from './TelegramPage';
 export { VoiceAI } from './VoiceAI';
 export { ImageStudio } from './ImageStudio';
 export { ParallaxPage } from './ParallaxPage';
-
+export { RecallPage } from './RecallPage';
