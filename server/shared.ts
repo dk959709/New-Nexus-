@@ -22,6 +22,11 @@ export function normalizeProviderUrl(rawUrl?: string): string {
     url = url.slice(0, -1);
   }
 
+  // Preserve internal ZeroGPU / proxy routes (e.g. /api/text/gemma4-31b-uncensored)
+  if (url.startsWith('/api/text/') || url.startsWith('/api/image/')) {
+    return url;
+  }
+
   // If already ending with /chat/completions, return as-is
   if (url.endsWith('/chat/completions')) {
     return url;

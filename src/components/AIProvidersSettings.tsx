@@ -1635,7 +1635,8 @@ export function AIProvidersSettings() {
 
   // Test individual text key
   const handleTestKey = async (keyItem: AIKeyItem, url: string, model: string) => {
-    if (!keyItem.key.trim()) {
+    const isZeroGpuText = /^\/api\/text\//i.test((url || '').trim());
+    if (!isZeroGpuText && !keyItem.key.trim()) {
       setKeyTestResults((prev) => ({
         ...prev,
         [keyItem.id]: { ok: false, message: 'Please enter an API Key first' },
@@ -1827,17 +1828,23 @@ export function AIProvidersSettings() {
 
   // Test full text provider connection
   const handleTestProvider = async (provider: AIProviderConfig) => {
-    if (provider.keys.length === 0) return;
+    const isZeroGpuText = /^\/api\/text\//i.test((provider.url || '').trim());
+    if (!isZeroGpuText && provider.keys.length === 0) return;
     setTestingProviderId(provider.id);
     setProviderTestResults((prev) => ({
       ...prev,
-      [provider.id]: { ok: false, message: 'Testing keys...' },
+      [provider.id]: { ok: false, message: isZeroGpuText ? 'Testing ZeroGPU Space...' : 'Testing keys...' },
     }));
 
     let anySuccess = false;
     let lastError = '';
 
-    for (const k of provider.keys) {
+    const keysToTest =
+      provider.keys.length > 0
+        ? provider.keys
+        : [{ id: 'anon', key: '', label: 'Anonymous', status: 'untested' as KeyHealthStatus }];
+
+    for (const k of keysToTest) {
       try {
         const res = await api.testAIProviderConnection({
           url: provider.url,
@@ -3750,6 +3757,74 @@ export function AIProvidersSettings() {
               >
                 Groq
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProvider({
+                    ...editingProvider,
+                    name: 'Gemma 4 31B Uncensored (ZeroGPU)',
+                    url: '/api/text/gemma4-31b-uncensored',
+                    model: 'mxderncultxre/Gemma4-31b-uncensored-assistant',
+                    maxTokens: 1024,
+                    reasoningOverride: 'auto',
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '10px', padding: '4px 8px', borderRadius: '5px', borderColor: 'rgba(250,204,21,0.35)', color: '#fde047' }}
+              >
+                ⚡ Gemma 4 31B Uncensored (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProvider({
+                    ...editingProvider,
+                    name: 'Muse Glimmer 30B Abliterated (ZeroGPU)',
+                    url: '/api/text/muse-glimmer-30b-abliterated',
+                    model: 'ukung/Muse-Glimmer-30B-DFlash-Abliterated',
+                    maxTokens: 1024,
+                    reasoningOverride: 'auto',
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '10px', padding: '4px 8px', borderRadius: '5px', borderColor: 'rgba(56,189,248,0.35)', color: '#38bdf8' }}
+              >
+                ⚡ Muse Glimmer 30B Abliterated (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProvider({
+                    ...editingProvider,
+                    name: 'Qwen 3.8 27B Uncensored (ZeroGPU)',
+                    url: '/api/text/qwen38-27b-uncensored',
+                    model: 'JonathanColetti/Qwen3.8-27B-Uncensored-Demo',
+                    maxTokens: 1024,
+                    reasoningOverride: 'auto',
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '10px', padding: '4px 8px', borderRadius: '5px', borderColor: 'rgba(16,185,129,0.35)', color: '#34d399' }}
+              >
+                ⚡ Qwen 3.8 27B Uncensored (ZeroGPU)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingProvider({
+                    ...editingProvider,
+                    name: 'DeepSeek V4 Pro 9B Heretic (ZeroGPU)',
+                    url: '/api/text/deepseek-v4-pro-9b-heretic',
+                    model: 'Chakrasa/DeepSeek-V4-Pro-Qwen3.5-9B-heretic-demo',
+                    maxTokens: 1024,
+                    reasoningOverride: 'auto',
+                  });
+                }}
+                className="secondary-button"
+                style={{ fontSize: '10px', padding: '4px 8px', borderRadius: '5px', borderColor: 'rgba(244,114,182,0.35)', color: '#f472b6' }}
+              >
+                ⚡ DeepSeek V4 Pro 9B Heretic (ZeroGPU)
+              </button>
             </div>
           )}
 
@@ -4139,6 +4214,22 @@ export function AIProvidersSettings() {
                 <p style={{ margin: '5px 0 0', fontSize: '11px', color: 'var(--muted)' }}>
                   Direct endpoints require chat completions path (e.g. <code>.../v1/chat/completions</code>).
                 </p>
+                {/^\/api\/text\//i.test((editingProvider.url || '').trim()) && (
+                  <div
+                    style={{
+                      marginTop: '8px',
+                      padding: '10px 12px',
+                      borderRadius: '8px',
+                      background: 'rgba(250,204,21,0.10)',
+                      border: '1px solid rgba(250,204,21,0.35)',
+                      color: '#fde68a',
+                      fontSize: '12px',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    ⚡ <strong>Hugging Face Spaces ZeroGPU (Uncensored):</strong> Uses the shared, renewing ZeroGPU daily allowance on <code>{editingProvider.model || 'Hugging Face Space'}</code> (not HF Inference Providers credits). Optional: add one or more Hugging Face tokens (<code>hf_...</code>) in API Keys for higher queue allowance and automatic failover rotation.
+                  </div>
+                )}
               </div>
 
               <div>
@@ -5173,6 +5264,8 @@ export function AIProvidersSettings() {
                                 )
                               ? 'Hugging Face Token'
                               : 'API Key'
+                            : /^\/api\/text\//i.test((editingProvider?.url || '').trim())
+                            ? 'Hugging Face Token'
                             : `Key ${index + 1}`
                         }
                         value={keyItem.label || ''}
@@ -5245,6 +5338,8 @@ export function AIProvidersSettings() {
                                 : editingImageProvider?.requestType === 'post'
                                 ? (editingImageProvider?.customHeaderName ? `${editingImageProvider.customHeaderName} value` : 'Bearer API Key / Token')
                                 : 'Pollinations API Key / Token (optional for basic tier)'
+                              : /^\/api\/text\//i.test((editingProvider?.url || '').trim())
+                              ? 'hf_... (optional)'
                               : 'sk-...'
                           }
                           value={keyItem.key}

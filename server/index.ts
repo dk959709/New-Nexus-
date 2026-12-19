@@ -29,7 +29,7 @@ import { skillsRouter } from './routes/skills.js';
 import { fluxSchnellRouter } from './routes/fluxSchnell.js';
 import { aiHordeRouter } from './routes/aiHorde.js';
 import { fluxDevRouter } from './routes/fluxDev.js';
-import { hfSpacesRouter } from './routes/hfSpaces.js';
+import { hfSpacesRouter, executeHfTextSpaceRequest, isHfTextSpaceUrl } from './routes/hfSpaces.js';
 import { nexusCliRouter } from './routes/nexusCli.js';
 import { integrationsRouter } from './routes/integrations.js';
 import { automationRouter } from './routes/automation.js';
@@ -211,6 +211,19 @@ async function executeProviderChatRequest({
   const url = normalizeProviderUrl(rawUrl);
   const rawTrimmedModel = (rawModel || 'deepseek/deepseek-chat').trim();
   const key = (rawKey || '').trim();
+
+  // Hugging Face Spaces ZeroGPU uncensored text routes (key is optional; hf_... tokens improve quota & rotate on 429)
+  if (isHfTextSpaceUrl(rawUrl) || isHfTextSpaceUrl(url)) {
+    return executeHfTextSpaceRequest({
+      url: rawUrl,
+      model: rawTrimmedModel,
+      key,
+      messages,
+      temperature,
+      maxTokens,
+      timeoutMs,
+    });
+  }
 
   if (!key) {
     return {
@@ -1991,6 +2004,34 @@ async function executeAiWithProviderOrFallback({
     process.env.DEEPSEEK_API_KEY;
 
   if (validKeys.length === 0) {
+    if (isHfTextSpaceUrl(url)) {
+      const hfResult = await executeProviderChatRequest({
+        url,
+        model,
+        key: process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || '',
+        messages,
+        temperature,
+        maxTokens: effectiveMaxTokens,
+        timeoutMs: Math.max(effectiveTimeout, 90000),
+        extraParams,
+        image,
+      });
+
+      if (hfResult.ok && hfResult.text) {
+        return {
+          text: hfResult.text,
+          content: hfResult.content,
+          reasoning: hfResult.reasoning,
+          model: hfResult.model || model,
+          providerName: providerConfig.name || 'Hugging Face ZeroGPU',
+        };
+      }
+      return {
+        lastError: hfResult.error || `HTTP ${hfResult.status}`,
+        lastStatus: hfResult.status,
+      };
+    }
+
     if (serverKey) {
       const serverResult = await executeProviderChatRequest({
         url,
@@ -2230,6 +2271,14 @@ async function executeAiWithProviderOrFallback({
 
   if (keyFailureHistory.length > 0) {
     lastFailedError = `All ${executionKeyList.length} keys failed for provider "${providerConfig.name}": [${keyFailureHistory.join(' | ')}]`;
+  }
+
+  // Never silently fall back to censored cloud keys for an explicit ZeroGPU uncensored provider
+  if (isHfTextSpaceUrl(url)) {
+    return {
+      lastError: lastFailedError || `All ZeroGPU attempts failed for "${providerConfig.name}".`,
+      lastStatus: lastFailedStatus,
+    };
   }
 
   // Fallback to Gemini or server key if custom keys failed
@@ -4794,24 +4843,29 @@ async function startServer() {
       .object({
         url: z.string().min(1),
         model: z.string().min(1),
-        key: z.string().min(1),
+        key: z.string().optional().default(''),
       })
       .safeParse(req.body);
 
     if (!parsed.success) {
-      return errorResponse(res, 400, 'URL, Model, and API Key are required.');
+      return errorResponse(res, 400, 'URL and Model are required.');
     }
 
     const { url, model, key } = parsed.data;
+    const isZeroGpuText = isHfTextSpaceUrl(url);
+
+    if (!isZeroGpuText && !key.trim()) {
+      return errorResponse(res, 400, 'URL, Model, and API Key are required.');
+    }
 
     const result = await executeProviderChatRequest({
       url,
       model,
       key,
-      messages: [{ role: 'user', content: 'ping' }],
-      maxTokens: 16,
+      messages: [{ role: 'user', content: isZeroGpuText ? 'Reply with exactly: OK' : 'ping' }],
+      maxTokens: isZeroGpuText ? 128 : 16,
       temperature: 0.1,
-      timeoutMs: 15000,
+      timeoutMs: isZeroGpuText ? 90000 : 15000,
     });
 
     const isGoogle =
