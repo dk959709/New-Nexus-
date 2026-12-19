@@ -695,24 +695,29 @@ function extractGradioTextPart(node: unknown): string {
   return '';
 }
 
-function extractGradioTextAndReasoning(payload: unknown): { content: string; reasoning: string } {
+function extractGradioTextAndReasoning(payload: unknown): {
+  content: string;
+  reasoning: string;
+  error: string;
+} {
   if (typeof payload === 'string') {
-    return { content: payload.trim(), reasoning: '' };
+    return { content: payload.trim(), reasoning: '', error: '' };
   }
   if (!Array.isArray(payload) || payload.length === 0) {
-    return { content: '', reasoning: '' };
+    return { content: '', reasoning: '', error: '' };
   }
   const first = payload[0];
   // Case 1: DeepSeek Heretic -> ["OK\n", null]
   if (typeof first === 'string') {
-    return { content: first.trim(), reasoning: '' };
+    return { content: first.trim(), reasoning: '', error: '' };
   }
-  // Case 2: Gemma4 / Muse Glimmer -> [{ reasoning: "...", content: "..." }]
+  // Case 2: Gemma4 / Muse Glimmer -> [{ reasoning: "...", content: "...", error?: "..." }]
   if (first && typeof first === 'object' && !Array.isArray(first)) {
     const obj = first as Record<string, unknown>;
+    const error = typeof obj.error === 'string' ? obj.error.trim() : '';
     const content = extractGradioTextPart(obj.content ?? obj.text ?? obj.response ?? '');
     const reasoning = typeof obj.reasoning === 'string' ? obj.reasoning.trim() : '';
-    return { content: content.trim(), reasoning };
+    return { content: content.trim(), reasoning, error };
   }
   // Case 3: Qwen3.8-27B -> [[{ content: "OK", role: "assistant", ... }], null]
   if (Array.isArray(first)) {
@@ -723,15 +728,15 @@ function extractGradioTextAndReasoning(payload: unknown): { content: string; rea
         if (!obj.role || obj.role === 'assistant') {
           const content = extractGradioTextPart(obj.content ?? obj.text ?? '');
           if (content.trim()) {
-            return { content: content.trim(), reasoning: '' };
+            return { content: content.trim(), reasoning: '', error: '' };
           }
         }
       } else if (typeof msg === 'string' && msg.trim()) {
-        return { content: msg.trim(), reasoning: '' };
+        return { content: msg.trim(), reasoning: '', error: '' };
       }
     }
   }
-  return { content: '', reasoning: '' };
+  return { content: '', reasoning: '', error: '' };
 }
 
 function splitMessagesForSpace(messages: HfTextChatMessage[]) {
@@ -945,7 +950,23 @@ export async function executeHfTextSpaceRequest(opts: HfTextRequestOptions): Pro
       };
     }
 
-    const { content, reasoning } = extractGradioTextAndReasoning(completeData);
+    const { content, reasoning, error: payloadError } = extractGradioTextAndReasoning(completeData);
+    if (payloadError) {
+      const lower = payloadError.toLowerCase();
+      const status =
+        lower.includes('quota') || lower.includes('429') || lower.includes('exceeded')
+          ? 429
+          : 502;
+      return {
+        ok: false,
+        text: '',
+        content: '',
+        reasoning: '',
+        model: preset.spaceId,
+        status,
+        error: payloadError,
+      };
+    }
     const finalText = content || reasoning;
     if (!finalText) {
       return {
